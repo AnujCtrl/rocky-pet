@@ -1,40 +1,50 @@
 #!/usr/bin/env python3
 """Model the 2026-movie *Blip-A* (Rocky's Eridian ship) in Blender and render the
-non-rectangular ship-window hull plus six trophy icons for the desktop pet.
+non-rectangular twin-fin megastructure hull (plus, on request, six trophy icons) for the
+desktop pet.
 
 Usage (either form works; the first re-launches itself inside Blender):
 
-    python3 tools/render_blip_a.py [--out-dir DIR] [--preview PATH] [--only hull|trophies]
-    blender -b --factory-startup --python tools/render_blip_a.py -- [--out-dir DIR] ...
+    python3 tools/render_blip_a.py [--out-dir DIR] [--preview PATH] [--only hull|trophies|all]
+    blender -b --factory-startup --python-exit-code 1 --python tools/render_blip_a.py -- ...
 
 Outputs (default ``--out-dir`` = ``assets/ship``):
 
-    blip_a_hull.png          760x480 RGBA, film-transparent Cycles render (straight alpha)
-    blip_a_layout.json       pixel layout projected from the 3D geometry (bay, roof, title bar)
-    trophies/<id>.png        six 64x64 RGBA trophy icons
-    /tmp/blip_a_assets_preview.png   contact sheet: hull over a fake desktop + annotated layout
-                                     + the trophies at 1x / 2x
+    blip_a_hull.png          820x520 film-transparent Cycles render, straight alpha,
+                             palette-quantised to indexed PNG + tRNS (< 180 KB)
+    blip_a_layout.json       pixel layout projected from the 3D geometry: roof (docking
+                             deck), six hexagonal trophy pods, the obsidian hub, controls
+    trophies/<id>.png        six 64x64 RGBA trophy icons (only with --only trophies|all;
+                             the default --only hull keeps the committed icons untouched)
+    /tmp/blip_a_assets_preview.png   hull + trophies in their pods + a mock Rocky on the
+                                     deck over fake desktops, next to an annotated alpha view
 
-Design
-------
-* The Win32 shell blits the hull with ``UpdateLayeredWindow(ULW_ALPHA)``, so everything
-  outside the ship is ``alpha == 0`` and click-through.  The silhouette is built to be
-  anything but a rectangle: six fluted bronze baffle-ribs towering above and below the
-  core, sweeping golden filament fields to the left (long, tapered brush) and right
-  (open grid lattice, ladder truss, stepped amber crystal shards), stepped strand-bronze
-  bulkheads, and a row of central rib-slats running behind the chamber: an open
-  colonnade (see-through holes) under the flat crown ledge Rocky walks on, and fluted
-  rib ends hanging under the keel.
+Design (after the wide shot of the Blip-A in the film)
+-----------------------------------------------------
+* No box anywhere: the ship is an "H" of open structure.  Six fluted, tarnished bronze
+  fin-towers stand in the middle at jagged staggered heights, rising high above the waist
+  and plunging asymmetrically below it, with open see-through slits between them.  Two
+  bands of golden filament wings (upper and lower) sweep out to the left (a long tapered
+  brush with Warren-truss scaffolding) and to the right (jagged stepped struts, grid
+  lattice and amber crystal shards), both tapering to fine needle points.  Between the
+  upper and lower wing on each flank is a wide open channel where the desktop shows.
+* At the waist sits a compact pointed-hexagon docking hub with a dark, self-lit obsidian
+  face (the Bond title / progress / caption / pill-button field).  A thin sculpted docking
+  deck crosses the fins near the top: that is the roof Rocky walks on.
+* Six flat-top hexagonal Xenonite pods are bolted onto the fins, three staggered above the
+  hub and three below: bronze collar, faceted teal crystal rim, dark recessed obsidian
+  alcove for the trophy icons.
 * Orthographic camera pitched down ``PITCH`` degrees.  Every front face is placed with
   :func:`P` (the inverse of the camera projection), so design pixels map 1:1 onto image
-  pixels; the layout JSON re-projects the actual vertices with ``world_to_camera_view``.
-* The dark obsidian bay is self-lit with a faint vertical gradient so it renders as a
-  near-uniform, low-noise surface the Rust UI can set text on.
-* PNGs are written by a small numpy/zlib encoder (adaptive per-row filters).  If the hull
-  exceeds ``--hull-budget-kb`` it is palette-quantised (k-means in premultiplied RGBA,
-  opaque and edge pixels quantised separately so interiors stay exactly opaque) and
-  written as indexed PNG + tRNS, which ``png::Transformations::normalize_to_color8()``
-  expands back to RGBA8.
+  pixels; the layout JSON re-projects the actual 3D vertices with ``world_to_camera_view``.
+* Hard gates (non-zero exit when one fails): >= 50% of the canvas alpha == 0, every
+  120x120 corner >= 75% clear, both side channels >= 70% clear, every pod centre opaque
+  with mean luma < 45, the hub rect opaque with mean luma < 40, buttons opaque and dark,
+  solid deck under the roof line, PNG < 180 KB.
+* PNGs are written by a small numpy/zlib encoder (adaptive per-row filters).  The hull is
+  palette-quantised (k-means in premultiplied RGBA, opaque and edge pixels quantised
+  separately so interiors stay exactly opaque) and written as indexed PNG + tRNS, which
+  ``png::Transformations::normalize_to_color8()`` expands back to RGBA8.
 
 Only Blender + the Python standard library + NumPy are used.
 """
@@ -56,10 +66,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 DEFAULT_OUT_DIR = os.path.join(REPO, "assets", "ship")
 DEFAULT_PREVIEW = "/tmp/blip_a_assets_preview.png"
+ROCKY_SHEET = os.path.join(REPO, "src", "rocky_pet", "assets", "idle.png")   # preview prop only
 
-HULL_W, HULL_H = 760, 480
+HULL_W, HULL_H = 820, 520
+HULL_MAX_KB = 180.0
 TROPHY_PX = 64
-# Same order as rocky_core::io::TrophyId.
+# Same order as rocky_core::io::TrophyId::ALL.
 TROPHIES = [
     "astrophage_vial",
     "xenonite_prism",
@@ -74,20 +86,24 @@ def parse_args(argv):
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--out-dir", default=DEFAULT_OUT_DIR, help="asset directory (default assets/ship)")
     p.add_argument("--preview", default=DEFAULT_PREVIEW, help="contact sheet PNG ('' to skip)")
-    p.add_argument("--only", choices=("all", "hull", "trophies"), default="all")
+    p.add_argument("--only", choices=("all", "hull", "trophies"), default="hull",
+                   help="what to render (default: hull; the committed trophy icons are kept)")
     p.add_argument("--samples", type=int, default=1024, help="Cycles samples for the hull")
     p.add_argument("--trophy-samples", type=int, default=1024, help="Cycles samples per trophy")
     p.add_argument("--device", choices=("auto", "cpu"), default="auto", help="auto = OptiX/CUDA/HIP if present")
-    p.add_argument("--hull-budget-kb", type=float, default=240.0, help="quantise the hull PNG above this size")
+    p.add_argument("--hull-budget-kb", type=float, default=0.0,
+                   help="palette-quantise the hull when the RGBA8 PNG is above this size (0 = always)")
     p.add_argument("--truecolor", action="store_true", help="never palette-quantise the hull")
     p.add_argument("--keep-raw", default="", help="also copy the raw Blender renders into this directory")
+    p.add_argument("--no-gates", action="store_true", help="report the gate results but exit 0 anyway")
     p.add_argument("--blender", default="blender", help="blender executable when launched from plain python")
     return p.parse_args(argv)
 
 
 def _relaunch_in_blender():
     args = parse_args(sys.argv[1:])
-    cmd = [args.blender, "-b", "--factory-startup", "--python", os.path.abspath(__file__), "--"] + sys.argv[1:]
+    cmd = [args.blender, "-b", "--factory-startup", "--python-exit-code", "1", "--python",
+           os.path.abspath(__file__), "--"] + sys.argv[1:]
     print("launching:", " ".join(cmd))
     sys.exit(subprocess.call(cmd))
 
@@ -311,6 +327,7 @@ def composite_over(bg, fg, x0, y0):
     bg[y0:y0 + h, x0:x0 + w] = np.round(region * (1 - a) + fg[..., :3].astype(np.float32) * a).astype(np.uint8)
 
 
+
 # =====================================================================================
 # Hull design space: image pixels -> world (orthographic camera pitched down by PITCH)
 # =====================================================================================
@@ -332,89 +349,119 @@ def P(u, v, y):
     return Vector((X(u), y, Z(v, y)))
 
 
-CX = 388                                        # core centre (u); left wing a bit longer
-OPEN = (CX - 231, 106, CX + 231, 440)           # bay opening in the frame (front face, y=0)
-OPEN_CH = 16
-GLASS_Y = 0.10                                  # glass sits recessed behind the frame face
-FRAME = (CX - 243, 98, CX + 243, 454)
-FRAME_CH = 26
-FRAME_Y = (0.0, 0.55)
-FLANGE = [(CX - 212, 64), (CX + 212, 64), (CX + 232, 100), (CX - 232, 100)]
-FLANGE_Y = (-0.05, 0.45)
-LEDGE = [(CX - 246, 30), (CX + 246, 30), (CX + 252, 36), (CX + 246, 42), (CX - 246, 42), (CX - 252, 36)]
-LEDGE_Y = (-0.16, 0.34)
-KEEL = [(CX - 150, 454), (CX + 150, 454), (CX + 132, 464), (CX - 132, 464)]
-# central rib-slats running behind the chamber: an open colonnade between the title flange
-# and the crown ledge, and fluted rib ends hanging under the keel (same x positions)
-SLAT_U = [CX - 220 + 55 * k for k in range(9)]
-SLAT_W = 13
-SLAT_BOTTOMS = [470, 477, 471, 475, None, 476, 472, 477, 468]
+CX = 430                        # fin-cluster centre (u); the left wing sweeps further out
 
-# name, u0, u1, v_top, v_bottom, front y, depth, flutes, capital style
-# Slab-ribs with see-through gaps between them, as in the film's rib stack.
-RIBS = [
-    ("L1", 121, 145, 14, 474, -0.30, 0.42, 3, "step"),
-    ("L2", 97, 113, 34, 460, -0.12, 0.40, 2, "slant_l"),
-    ("L3", 77, 89, 70, 446, 0.06, 0.36, 1, "point"),
-    ("R1", 631, 655, 22, 470, -0.30, 0.42, 3, "step"),
-    ("R2", 663, 679, 46, 452, -0.12, 0.40, 2, "slant_r"),
-    ("R3", 687, 699, 88, 436, 0.06, 0.36, 1, "point"),
-]
-# stepped strand-bronze bulkheads behind the rib stacks: u0, v0, u1, v1, y0, y1, steps, outer side
-BULKHEADS = [
-    (62, 150, 150, 330, 0.50, 0.90, 3, "left"),
-    (626, 150, 714, 330, 0.50, 0.90, 3, "right"),
-]
-# filament fields: side, v centre, half height, outer tip u, inner (hidden) u, count
-BANDS = [
-    ("L", 108, 70, 2, 150, 220),
-    ("L", 368, 66, 6, 150, 200),
-    ("R", 110, 60, 757, 626, 120),
-    ("R", 362, 56, 753, 626, 108),
-]
-# right wing: open grid lattice (vertical posts x horizontal chords) per band
-LATTICE_POSTS = (713, 724, 735, 746)
-# slanted, stepped amber crystal shards on the right
+# --- central fluted fin-towers ---------------------------------------------------------
+# name, u0, u1, v_top, v_bottom, front y, depth, flutes, crown, foot
+# Narrow open slits between them; tops and feet deliberately staggered (jagged skyline).
 FINS = [
-    [(708, 74), (742, 74), (757, 84), (723, 84)],
-    [(708, 92), (734, 92), (748, 101), (722, 101)],
-    [(708, 109), (727, 109), (739, 117), (720, 117)],
-    [(708, 345), (727, 345), (739, 353), (720, 353)],
-    [(708, 361), (734, 361), (748, 370), (722, 370)],
-    [(708, 378), (742, 378), (757, 388), (723, 388)],
+    ("F1", 283, 309, 44, 452, 0.10, 0.34, 2, "blade_l", "slant_r"),
+    ("F2", 333, 365, 22, 498, 0.00, 0.40, 2, "dome", "point"),
+    ("F3", 387, 417, 36, 466, 0.06, 0.38, 2, "notch", "step"),
+    ("F4", 443, 475, 12, 512, -0.02, 0.42, 3, "spire", "point"),
+    ("F5", 497, 527, 28, 480, 0.04, 0.40, 2, "step", "slant_l"),
+    ("F6", 551, 577, 50, 444, 0.12, 0.34, 2, "blade_r", "point"),
 ]
-LADDER = (702, 708, 58, 418)   # rail u0, rail u1, v top, v bottom
+FIN_COLLARS = (40, 176, 326, 430, 470)      # collar bands where a fin spans them
+# thin needle antennae carrying the skyline / keel further: fin, end v
+FIN_NEEDLES = [("F3", 10), ("F5", 4), ("F1", 478), ("F6", 472), ("F3", 494), ("F2", 6)]
+
+# --- docking deck (Rocky's roof) -----------------------------------------------------------
+DECK_TOP = 64                   # front top edge of the deck
+DECK = [(264, 64), (596, 64), (622, 70), (600, 76), (260, 76), (236, 70)]
+DECK_SLAB = [(264, 64), (596, 64), (604, 67), (256, 67)]       # dark stone walking surface
+DECK_Y = (-0.36, 0.30)
+DECK_WALK_BACK_Y = 0.0          # the fins' front plane: Rocky's feet stay in front of it
+
+# --- the central docking hub (UI field) ----------------------------------------------------
+# A pointed-hexagon docking pod: thin bronze rim around an obsidian lozenge of the same shape
+# (no rectangular bezel).  The text field (hub_rect) is the rectangle inscribed in the visible
+# obsidian, inset by HUB_RECT_INSET (horizontal, vertical) pixels.
+HUB_OUTER = [(272, 181), (588, 181), (626, 250.5), (588, 320), (272, 320), (234, 250.5)]
+HUB_RIM = 8.0                   # bronze rim width (the obsidian opening is the outline inset by this)
+HUB_RECT_INSET = (12, 8)
+HUB_FRAME_Y = (-0.46, 0.22)
+HUB_FACE_Y = -0.36
+
+# --- hexagonal Xenonite trophy pods (flat-top hexagons) ------------------------------------
+POD_R_IN = 36.0                 # dark obsidian alcove (circumradius)
+POD_R_XENO = 40.0               # faceted teal crystal rim
+POD_R_OUT = 44.0                # bronze collar
+POD_FRONT_Y = -0.30             # collar front face
+POD_GLASS_Y = -0.12             # recessed alcove face
+# TrophyId::ALL order: upper-left, upper-centre, upper-right, lower-left, lower-centre, lower-right
+PODS = [(320, 132), (430, 124), (540, 138),
+        (322, 370), (430, 382), (538, 364)]
+
+# --- window controls on a strut under the deck's right tip ---------------------------------
+CTRL_BRACKET = [(590, 76), (632, 76), (648, 88), (644, 106), (632, 114), (598, 114), (588, 102)]
+CTRL_R = 10.0
+CTRL_MIN = (604, 95)
+CTRL_CLOSE = (630, 95)
+CTRL_Y = -0.42
+
+# --- filament wings ------------------------------------------------------------------------
+# Left: a long brush of filaments that splits into ragged prongs, each tapering to a needle
+# point.  t = 0 at the root (behind F1), 1 at the farthest tip.  Band edges (top, bottom)
+# are given at t = 0 and t = 1; prongs are (s centre, s half-width, length in t) with s the
+# relative height inside the band (0 = top edge).  Strands outside every prong stop near
+# ``base``.
+LEFT_WINGS = [
+    dict(name="LU", root=300, tip=6, top=(70, 90), bot=(196, 178), base=0.5, n=150, seed=11, converge=0.55,
+         prongs=[(0.10, 0.16, 0.74), (0.36, 0.18, 1.0), (0.62, 0.14, 0.83), (0.86, 0.16, 0.92)]),
+    dict(name="LL", root=300, tip=12, top=(322, 340), bot=(452, 432), base=0.46, n=148, seed=12, converge=0.6,
+         prongs=[(0.16, 0.22, 0.94), (0.50, 0.16, 0.70), (0.82, 0.20, 1.0)]),
+]
+# Right: jagged stepped struts.  The top and bottom edges step in at different places:
+# (outer u of the step, edge v).  Needles run on past the last steps to ``tip``.
+RIGHT_WINGS = [
+    dict(name="RU", root=560, top=[(612, 72), (664, 86), (720, 100), (774, 114)],
+         bot=[(640, 196), (696, 184), (748, 170), (794, 158)], tip=812, n=130, seed=21, ladder=(592, 600, 118, 196)),
+    dict(name="RL", root=560, top=[(628, 322), (686, 334), (738, 348), (788, 360)],
+         bot=[(610, 452), (662, 440), (720, 428), (770, 414)], tip=806, n=125, seed=22),
+]
+STRAND_THROUGH = 0.16           # share of strands that start deep inside the core (cross the slits)
+
+# --- gate regions --------------------------------------------------------------------------
+CORNER = 120
+CHANNELS = {"left_channel": (0, 226, 200, 318), "right_channel": (650, 820, 200, 318)}   # u0, u1, v0, v1
 
 
-def octagon(rect, ch):
-    u0, v0, u1, v1 = rect
-    return [(u0 + ch, v0), (u1 - ch, v0), (u1, v0 + ch), (u1, v1 - ch),
-            (u1 - ch, v1), (u0 + ch, v1), (u0, v1 - ch), (u0, v0 + ch)]
+def inset_polygon(poly, d):
+    """Convex polygon with every edge moved ``d`` pixels inwards."""
+    n = len(poly)
+    area = sum(poly[i][0] * poly[(i + 1) % n][1] - poly[(i + 1) % n][0] * poly[i][1] for i in range(n))
+    sgn = 1.0 if area > 0 else -1.0
+    lines = []
+    for i in range(n):
+        (x0, y0), (x1, y1) = poly[i], poly[(i + 1) % n]
+        ex, ey = x1 - x0, y1 - y0
+        ln = math.hypot(ex, ey)
+        nx, ny = -ey / ln * sgn, ex / ln * sgn
+        lines.append(((x0 + nx * d, y0 + ny * d), (ex, ey)))
+    out = []
+    for i in range(n):
+        (p, r), (q, t) = lines[i - 1], lines[i]
+        den = r[0] * t[1] - r[1] * t[0]
+        k = ((q[0] - p[0]) * t[1] - (q[1] - p[1]) * t[0]) / den
+        out.append((p[0] + k * r[0], p[1] + k * r[1]))
+    return out
 
 
-def expand(rect, d):
-    return (rect[0] - d, rect[1] - d, rect[2] + d, rect[3] + d)
+def polygon_span(poly, v):
+    """(min u, max u) where the horizontal line at row ``v`` crosses the convex polygon."""
+    us = []
+    for (x0, y0), (x1, y1) in zip(poly, poly[1:] + poly[:1]):
+        if (y0 - v) * (y1 - v) <= 0 and y0 != y1:
+            us.append(x0 + (v - y0) * (x1 - x0) / (y1 - y0))
+    return min(us), max(us)
 
 
-def stair_poly(u0, v0, u1, v1, steps, side, sw=7, sh=9):
-    """Rectangle whose outer (left/right) corners are cut into a staircase."""
-    pts = [(u1, v0)]
-    for i in range(steps):
-        x = u0 + (steps - i) * sw
-        pts += [(x, v0 + i * sh), (x - sw, v0 + i * sh)]
-    pts.append((u0, v0 + steps * sh))
-    pts.append((u0, v1 - steps * sh))
-    for i in range(steps):
-        x = u0 + i * sw
-        pts += [(x, v1 - (steps - i) * sh), (x + sw, v1 - (steps - i) * sh)]
-    pts += [(u0 + steps * sw, v1), (u1, v1)]
-    clean = []
-    for p in pts:
-        if not clean or (abs(p[0] - clean[-1][0]) > 1e-6 or abs(p[1] - clean[-1][1]) > 1e-6):
-            clean.append(p)
-    if side == "right":
-        clean = [(u0 + u1 - u, v) for u, v in clean]
-    return clean
+def hexagon(cx, cy, r, rot=0.0):
+    """Flat-top hexagon (vertices pointing left/right) in image space."""
+    return [(cx + r * math.cos(math.radians(rot + 60.0 * k)), cy + r * math.sin(math.radians(rot + 60.0 * k)))
+            for k in range(6)]
+
 
 
 # =====================================================================================
@@ -491,6 +538,33 @@ class MB:
         faces = [(0, 1, 2, 3), (7, 6, 5, 4), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0)]
         self.add(verts, faces, **kw)
 
+    def taper(self, p0, p1, w0, w1, **kw):
+        """A beam whose width (and depth) shrink from ``w0`` at p0 to ``w1`` at p1: a needle."""
+        p0, p1 = Vector(p0), Vector(p1)
+        d = (p1 - p0).normalized()
+        ref = Vector((0, 1, 0)) if abs(d.y) < 0.9 else Vector((1, 0, 0))
+        e1 = d.cross(ref).normalized()
+        e2 = e1.cross(d).normalized()
+        w1 = max(w1, 0.05 * PIX)
+        cs = [(-1, -1), (1, -1), (1, 1), (-1, 1)]
+        verts = [p0 + e1 * (a * w0 / 2) + e2 * (b * w0 * 0.65) for a, b in cs]
+        verts += [p1 + e1 * (a * w1 / 2) + e2 * (b * w1 * 0.65) for a, b in cs]
+        faces = [(0, 1, 2, 3), (7, 6, 5, 4), (0, 4, 5, 1), (1, 5, 6, 2), (2, 6, 7, 3), (3, 7, 4, 0)]
+        self.add(verts, faces, **kw)
+
+    def slope_ring_uv(self, outer, inner, y_out, y_in, y_back, **kw):
+        """Ring whose front facets slope from ``outer`` (at depth y_out) back to ``inner`` (at
+        y_in).  Both outlines keep their image position (P), so only the shading slopes."""
+        n = len(outer)
+        verts = ([P(u, v, y_out) for u, v in outer] + [P(u, v, y_in) for u, v in inner]
+                 + [P(u, v, y_back) for u, v in outer] + [P(u, v, y_back) for u, v in inner])
+        faces = []
+        for i in range(n):
+            j = (i + 1) % n
+            faces += [(i, j, n + j, n + i), (2 * n + i, 3 * n + i, 3 * n + j, 2 * n + j),
+                      (i, 2 * n + i, 2 * n + j, j), (n + i, n + j, 3 * n + j, 3 * n + i)]
+        self.add(verts, faces, **kw)
+
     # --- generic primitives (local coordinates, optional transform) ---
     def cyl(self, r0, r1, z0, z1, seg=24, phase=0.0, smooth=True, cap0=True, cap1=True, **kw):
         verts, faces, sm = [], [], []
@@ -559,9 +633,12 @@ class MB:
         faces += [(i, (i + 1) % n, n + (i + 1) % n, n + i) for i in range(n)]
         self.add(verts, faces, **kw)
 
-    def build(self, name, mats, bevel=None, bevel_seg=2, bevel_angle=40.0, parent=None):
+    def build(self, name, mats, bevel=None, bevel_seg=2, bevel_angle=40.0, parent=None, origin=None):
+        """``origin``: put the object's origin there (vertices stay where they are in the world),
+        so Object texture coordinates are centred on it (radial pod glass)."""
         me = bpy.data.meshes.new(name)
-        me.from_pydata(self.v, [], self.f)
+        verts = self.v if origin is None else [tuple(Vector(p) - Vector(origin)) for p in self.v]
+        me.from_pydata(verts, [], self.f)
         me.update(calc_edges=True)
         bm = bmesh.new()
         bm.from_mesh(me)
@@ -578,6 +655,8 @@ class MB:
             me.set_sharp_from_angle(angle=math.radians(32.0))
         me.update()
         ob = bpy.data.objects.new(name, me)
+        if origin is not None:
+            ob.location = Vector(origin)
         bpy.context.scene.collection.objects.link(ob)
         if parent is not None:
             ob.parent = parent
@@ -1025,38 +1104,66 @@ def gradient_world(sc, name, below, above, strength=1.0, band=None, boxes=()):
     sc.world = w
 
 
+
+
 # =====================================================================================
 # The Blip-A hull
 # =====================================================================================
-BAY_TOP_GREY, BAY_BOTTOM_GREY = 17.0, 11.0        # target display values of the bay glass
-BAY_TINT = (0.96, 0.95, 1.10)                       # cool obsidian
+HUB_TOP_GREY, HUB_BOTTOM_GREY = 17.0, 11.0          # display values of the hub glass
+POD_CORE_GREY, POD_EDGE_GREY = 9.0, 46.0            # pod alcove: dark centre, teal glow at the rim
+HUB_TINT = (0.96, 0.95, 1.10)                       # cool obsidian
+POD_CORE_TINT = (0.85, 1.00, 1.02)                  # teal-black
+POD_EDGE_TINT = (0.30, 1.30, 1.00)                  # verdigris-teal glow pooling at the crystal rim
 
 
-def hull_materials(bay_emit):
+def mat_pod_glass(name, core, edge, r_in):
+    """Self-lit dark alcove (purely emissive, so no light can mottle it) whose colour ramps from
+    a near-black core to a soft teal glow at the crystal rim.  Radial in object space: build
+    the mesh with its origin at the alcove centre."""
+    m, nt, out = new_mat(name)
+    sep = node(nt, "ShaderNodeSeparateXYZ", {0: obj_coord(nt)})
+    r2 = math_op(nt, "ADD", math_op(nt, "MULTIPLY", sep.outputs["X"], sep.outputs["X"]),
+                 math_op(nt, "MULTIPLY", sep.outputs["Z"], sep.outputs["Z"]))
+    t = maprange(nt, math_op(nt, "SQRT", r2), r_in * 0.66, r_in * 1.0, 0.0, 1.0)
+    col = mix_col(nt, math_op(nt, "POWER", t, 2.2), core, edge)
+    em = node(nt, "ShaderNodeEmission", {"Color": col, "Strength": 1.0})
+    finish(nt, out, em.outputs[0])
+    return m
+
+
+def hull_materials(emit):
+    hub_top, hub_bot, pod_core, pod_edge = emit
     gold = (0.80, 0.55, 0.20)
-    top = tuple(bay_emit[0] * t for t in BAY_TINT)
-    bottom = tuple(bay_emit[1] * t for t in BAY_TINT)
     verd = (0.05, 0.25, 0.18)
+    hub_u = [u for u, _ in HUB_OUTER]
+    hub_v = [v for _, v in HUB_OUTER]
+    core = tuple(pod_core * t for t in POD_CORE_TINT)
+    edge = tuple(pod_edge * t for t in POD_EDGE_TINT)
     return {
-        "rib": mat_bronze("rib_bronze", (0.66, 0.45, 0.19), (0.30, 0.18, 0.07), gold, verd,
-                          rough_lo=0.15, rough_hi=0.3, streak=0.6, verd_amt=0.1),
-        "frame": mat_bronze("frame_bronze", (0.46, 0.30, 0.12), (0.20, 0.12, 0.05), gold, verd,
-                            rough_lo=0.24, rough_hi=0.42, streak=0.35, verd_amt=0.12),
-        "trim": mat_bronze("trim_bronze", (0.62, 0.40, 0.16), (0.30, 0.18, 0.07), (0.95, 0.70, 0.30), verd,
-                           rough_lo=0.18, rough_hi=0.36, streak=0.5, verd_amt=0.06, bump=0.2),
+        "rib": mat_bronze("rib_bronze", (0.60, 0.42, 0.19), (0.22, 0.14, 0.055), gold, verd,
+                          rough_lo=0.17, rough_hi=0.3, streak=0.08, verd_amt=0.22, hammer=0.45, bump=0.1),
+        "frame": mat_bronze("frame_bronze", (0.48, 0.32, 0.13), (0.19, 0.115, 0.045), gold, verd,
+                            rough_lo=0.16, rough_hi=0.32, streak=0.15, verd_amt=0.12, bump=0.12),
+        "trim": mat_bronze("trim_bronze", (0.70, 0.47, 0.18), (0.32, 0.19, 0.07), (0.95, 0.70, 0.30), verd,
+                           rough_lo=0.16, rough_hi=0.32, streak=0.5, verd_amt=0.05, bump=0.2),
         "strand": mat_bronze("strand_bronze", (0.34, 0.21, 0.08), (0.10, 0.06, 0.025), (0.80, 0.55, 0.20),
-                             verd, rough_lo=0.26, rough_hi=0.5, streak=1.0, verd_amt=0.08, hammer=0.1, bump=0.8),
-        "stone": mat_stone("crown_stone", (0.030, 0.026, 0.022), (0.075, 0.058, 0.042), rough=0.72,
+                             verd, rough_lo=0.26, rough_hi=0.5, streak=1.0, verd_amt=0.10, hammer=0.1, bump=0.8),
+        "stone": mat_stone("deck_stone", (0.030, 0.026, 0.022), (0.080, 0.060, 0.042), rough=0.7,
                            streak=0.35, gold=(0.45, 0.30, 0.12)),
-        "flange": mat_stone("flange_stone", (0.020, 0.018, 0.016), (0.034, 0.029, 0.025), rough=0.6,
-                            bump=0.08, scale=3.0, spec=0.25),
-        "glass": mat_obsidian("bay_obsidian", top, bottom, Z(OPEN[1], GLASS_Y), Z(OPEN[3], GLASS_Y),
-                              X(OPEN[0]), X(OPEN[2])),
-        "inlay": mat_emit("xenonite_inlay", (0.03, 0.16, 0.13), (0.10, 0.50, 0.38), 0.55),
-        "gem": mat_emit("xenonite_gem", (0.04, 0.22, 0.18), (0.12, 0.70, 0.52), 1.3, rough=0.12),
-        "fil": mat_filament("filament_gold", (0.78, 0.56, 0.22), (1.0, 0.56, 0.16), 0.03, 0.42, rough=0.32),
-        "fil_dim": mat_filament("filament_bronze", (0.40, 0.26, 0.09), (0.9, 0.45, 0.12), 0.0, 0.12, rough=0.4),
-        "fin": mat_crystal("amber_fin", (0.88, 0.50, 0.13), (1.0, 0.45, 0.10), 0.14, trans=0.5, rough=0.06),
+        "dark": mat_stone("latch_stone", (0.016, 0.015, 0.014), (0.03, 0.026, 0.022), rough=0.55,
+                          bump=0.08, scale=3.0, spec=0.3),
+        "hub_glass": mat_obsidian("hub_obsidian", tuple(hub_top * t for t in HUB_TINT),
+                                  tuple(hub_bot * t for t in HUB_TINT),
+                                  Z(min(hub_v) + HUB_RIM, HUB_FACE_Y), Z(max(hub_v) - HUB_RIM, HUB_FACE_Y),
+                                  X(min(hub_u)), X(max(hub_u))),
+        "pod_glass": mat_pod_glass("pod_obsidian", core, edge, (POD_R_IN + 0.5) * PIX),
+        "btn_glass": mat_pod_glass("button_obsidian", core, edge, (CTRL_R + 0.5) * PIX),
+        "xeno": mat_crystal("xenonite_rim", (0.08, 0.36, 0.29), (0.10, 0.62, 0.46), 0.45, trans=0.45, rough=0.1),
+        "inlay": mat_emit("xenonite_inlay", (0.03, 0.16, 0.13), (0.10, 0.55, 0.42), 0.7),
+        "gem": mat_emit("xenonite_gem", (0.04, 0.22, 0.18), (0.12, 0.70, 0.52), 1.4, rough=0.12),
+        "fil": mat_filament("filament_gold", (0.78, 0.60, 0.28), (1.0, 0.62, 0.22), 0.03, 0.40, rough=0.3),
+        "fil_dim": mat_filament("filament_bronze", (0.36, 0.24, 0.09), (0.9, 0.45, 0.12), 0.0, 0.10, rough=0.4),
+        "amber": mat_crystal("amber_shard", (0.85, 0.42, 0.08), (1.0, 0.42, 0.08), 0.35, trans=0.2, rough=0.12),
     }
 
 
@@ -1079,193 +1186,391 @@ def fluted_section(xa, xb, yf, depth, flutes, seg=5):
     return pts
 
 
-def capital_poly(kind, u0, u1, v):
-    o = 3
-    if kind == "step":
-        return [(u0 - o, v + 12), (u0 - o, v + 4), (u0 + 4, v + 4), (u0 + 4, v), (u1 - 4, v), (u1 - 4, v + 4),
-                (u1 + o, v + 4), (u1 + o, v + 12)]
-    if kind == "slant_l":
-        return [(u0 - o, v + 12), (u0 - o, v), (u1 + o, v + 8), (u1 + o, v + 12)]
-    if kind == "slant_r":
-        return [(u0 - o, v + 12), (u0 - o, v + 8), (u1 + o, v), (u1 + o, v + 12)]
+# Crown heights are chosen so the column's top face (visible ~5px above its front edge under
+# the pitched camera) always stays hidden behind the crown.
+CROWN_H = {"spire": 34, "step": 18, "blade_l": 24, "blade_r": 24, "dome": 26, "notch": 20}
+
+
+def crown_poly(kind, u0, u1, v):
+    """Fin crowns: the jagged skyline.  ``v`` is the highest point of the front face."""
+    o, w = 3, u1 - u0
     mid = (u0 + u1) / 2.0
-    return [(u0 - o, v + 12), (u0 - o, v + 7), (mid, v), (u1 + o, v + 7), (u1 + o, v + 12)]
+    if kind == "spire":                         # needle spire on stepped shoulders
+        return [(u0 - o, v + 34), (u0 - o, v + 26), (u0 + w * 0.18, v + 20), (mid - 2, v + 3), (mid, v),
+                (mid + 2, v + 3), (u1 - w * 0.18, v + 20), (u1 + o, v + 26), (u1 + o, v + 34)]
+    if kind == "dome":                          # rounded bullet top, as in the film
+        r = w / 2.0 + o
+        return ([(u0 - o, v + 26)] + [(mid - r * math.cos(math.pi * k / 10), v + r - r * math.sin(math.pi * k / 10))
+                                      for k in range(11)] + [(u1 + o, v + 26)])
+    if kind == "notch":                         # asymmetric V notch
+        return [(u0 - o, v + 20), (u0 - o, v), (u0 + w * 0.2, v), (mid, v + 10), (u1 - w * 0.2, v + 4),
+                (u1 + o, v + 4), (u1 + o, v + 20)]
+    if kind == "step":
+        return [(u0 - o, v + 18), (u0 - o, v + 8), (u0 + w * 0.3, v + 8), (u0 + w * 0.3, v),
+                (u1 - w * 0.25, v), (u1 - w * 0.25, v + 5), (u1 + o, v + 5), (u1 + o, v + 18)]
+    if kind == "blade_l":                       # sharp diagonal cut, high on the left
+        return [(u0 - o, v + 24), (u0 - o, v), (u1 + o, v + 18), (u1 + o, v + 24)]
+    return [(u0 - o, v + 24), (u0 - o, v + 18), (u1 + o, v), (u1 + o, v + 24)]
 
 
-def foot_poly(u0, u1, v_bot, pointed=False):
-    if pointed:
-        mid = (u0 + u1) / 2.0
-        return [(u0 - 2, v_bot - 12), (u1 + 2, v_bot - 12), (u1 + 2, v_bot - 6), (mid, v_bot), (u0 - 2, v_bot - 6)]
-    return [(u0 - 2, v_bot - 9), (u1 + 2, v_bot - 9), (u1 + 2, v_bot - 3), (u1 - 3, v_bot), (u0 + 3, v_bot),
-            (u0 - 2, v_bot - 3)]
+def foot_poly(kind, u0, u1, vb):
+    o, w = 2, u1 - u0
+    mid = (u0 + u1) / 2.0
+    if kind == "point":
+        return [(u0 - o, vb - 16), (u1 + o, vb - 16), (u1 + o, vb - 10), (mid, vb), (u0 - o, vb - 10)]
+    if kind == "step":
+        return [(u0 - o, vb - 14), (u1 + o, vb - 14), (u1 + o, vb - 6), (u1 - w * 0.3, vb - 6), (u1 - w * 0.3, vb),
+                (u0 + w * 0.25, vb), (u0 + w * 0.25, vb - 4), (u0 - o, vb - 4)]
+    if kind == "slant_r":                       # long on the right
+        return [(u0 - o, vb - 16), (u1 + o, vb - 16), (u1 + o, vb), (u0 - o, vb - 9)]
+    return [(u0 - o, vb - 16), (u1 + o, vb - 16), (u1 + o, vb - 9), (u0 - o, vb)]
 
 
-def build_hull(M, rng):
-    info = {}
-    # --- obsidian bay glass, frame, inlay, flange, ledge, keel -----------------------
+def hex_rivets(mb, pts, r, y0, y1, **kw):
+    for u, v in pts:
+        mb.prism_uv(hexagon(u, v, r, 30.0), y0, y1, **kw)
+
+
+def build_fins(M):
     mb = MB()
-    mb.prism_uv(octagon(expand(OPEN, 8), OPEN_CH + 6), GLASS_Y, GLASS_Y + 0.04)
-    mb.build("bay_glass", [M["glass"]])
-
-    mb = MB()
-    mb.ring_uv(octagon(FRAME, FRAME_CH), octagon(OPEN, OPEN_CH), *FRAME_Y)
-    mb.build("bay_frame", [M["frame"]], bevel=0.014)
-
-    mb = MB()
-    mb.ring_uv(octagon(expand(OPEN, 4.5), OPEN_CH + 2), octagon(expand(OPEN, 2.5), OPEN_CH + 1), -0.006, 0.02)
-    mb.build("bay_inlay", [M["inlay"]])
-
-    mb = MB()
-    mb.prism_uv(FLANGE, *FLANGE_Y)
-    mb.build("title_flange", [M["flange"]], bevel=0.012)
-
-    mb = MB()
-    mb.prism_uv(LEDGE, *LEDGE_Y)
-    mb.build("crown_ledge", [M["stone"]], bevel=0.012)
-
-    mb = MB()
-    mb.prism_uv(KEEL, -0.02, 0.42)
-    mb.prism_uv([(CX - 70, 464), (CX + 70, 464), (CX + 60, 470), (CX - 60, 470)], 0.05, 0.4)
-    mb.build("keel", [M["stone"]], bevel=0.012)
-
-    mb = MB()
-    mb.gem_uv([(CX, 454), (CX + 7, 460), (CX, 467), (CX - 7, 460)], -0.04, 0.1, 0.05)
-    mb.build("keel_gem", [M["gem"]])
-
-    # --- trims and hex rivets ---------------------------------------------------------
-    mb = MB()
-    mb.prism_uv([(CX - 236, 99), (CX + 236, 99), (CX + 236, 102), (CX - 236, 102)], -0.08, 0.3)
-    mb.prism_uv([(CX - 244, 40), (CX + 244, 40), (CX + 244, 44), (CX - 244, 44)], LEDGE_Y[0] - 0.02, LEDGE_Y[0] + 0.2)
-    for i in range(9):
-        u = CX - 200 + 50 * i
-        hexpts = [(u + 2.8 * math.cos(a), 447 + 2.8 * math.sin(a)) for a in
-                  (math.pi / 3 * k + math.pi / 6 for k in range(6))]
-        mb.prism_uv(hexpts, -0.035, 0.01)
-    for u in (CX - 222, CX + 222):
-        hexpts = [(u + 3.2 * math.cos(a), 84 + 3.2 * math.sin(a)) for a in
-                  (math.pi / 3 * k + math.pi / 6 for k in range(6))]
-        mb.prism_uv(hexpts, FLANGE_Y[0] - 0.035, FLANGE_Y[0] + 0.01)
-    mb.build("trims", [M["trim"]], bevel=0.008)
-
-    # --- fluted bronze baffle-ribs ----------------------------------------------------
-    mb = MB()
-    for name, u0, u1, vt, vb, yf, depth, flutes, cap in RIBS:
+    fins = {f[0]: f for f in FINS}
+    for name, u0, u1, vt, vb, yf, depth, flutes, crown, foot in FINS:
+        ch = CROWN_H[crown]
         sect = fluted_section(X(u0), X(u1), yf, depth, flutes)
-        mb.column(sect, Z(vb - 8, yf), Z(vt + 11, yf))
-        mb.prism_uv(capital_poly(cap, u0, u1, vt), yf - 0.03, yf + depth + 0.03)
-        mb.prism_uv(foot_poly(u0, u1, vb), yf - 0.03, yf + depth + 0.03)
-        # mid-height collar bands (stepped bulkhead rings)
-        for vc in (vt + (vb - vt) * 0.33, vt + (vb - vt) * 0.71):
-            mb.prism_uv([(u0 - 2, vc), (u1 + 2, vc), (u1 + 2, vc + 6), (u0 - 2, vc + 6)], yf - 0.02, yf + depth)
-    for uc, vb in zip(SLAT_U, SLAT_BOTTOMS):
-        u0, u1 = uc - SLAT_W / 2.0, uc + SLAT_W / 2.0
-        # upper slat: from behind the flange up under the crown ledge (open gaps between)
-        yf, depth = -0.02, 0.30
-        sect = fluted_section(X(u0), X(u1), yf, depth, 1)
-        mb.column(sect, Z(FLANGE[0][1] + 6, yf), Z(LEDGE[3][1] - 2, yf))
-        mb.prism_uv([(u0 - 2, LEDGE[3][1]), (u1 + 2, LEDGE[3][1]), (u1 + 2, LEDGE[3][1] + 4),
-                     (u0 - 2, LEDGE[3][1] + 4)], yf - 0.02, yf + depth + 0.02)
-        if vb is None:
+        mb.column(sect, Z(vb - 12, yf), Z(vt + ch - 1, yf))
+        mb.prism_uv(crown_poly(crown, u0, u1, vt), yf - 0.03, yf + depth + 0.03)
+        mb.prism_uv(foot_poly(foot, u0, u1, vb), yf - 0.03, yf + depth + 0.03)
+        for vc in FIN_COLLARS:
+            if vt + ch + 4 < vc < vb - 22:
+                mb.prism_uv([(u0 - 2, vc), (u1 + 2, vc), (u1 + 2, vc + 6), (u0 - 2, vc + 6)], yf - 0.02, yf + depth)
+    for name, v_end in FIN_NEEDLES:
+        _, u0, u1, vt, vb, yf, depth, *_ = fins[name]
+        mid = (u0 + u1) / 2.0
+        v_start = vt + 8 if v_end < vt else vb - 8
+        mb.taper(P(mid, v_start, yf + 0.12), P(mid, v_end, yf + 0.12), 3.2 * PIX, 0.25 * PIX)
+    return mb.build("fin_towers", [M["rib"]], bevel=0.012)
+
+
+def build_deck(M):
+    mb = MB()
+    body = [(256, 67), (604, 67), (622, 70), (600, 76), (260, 76), (236, 70)]
+    mb.prism_uv(body, DECK_Y[0] + 0.01, DECK_Y[1])
+    # corbels: the deck rests on the fin-towers
+    for _, u0, u1, *_ in FINS:
+        mb.prism_uv([(u0 + 3, 76), (u1 - 3, 76), (u1 - 8, 84), (u0 + 8, 84)], -0.30, 0.1)
+    deck = mb.build("deck_body", [M["frame"]], bevel=0.01)
+    mb = MB()
+    mb.prism_uv(DECK_SLAB, DECK_Y[0], DECK_Y[1] - 0.02)
+    mb.build("deck_slab", [M["stone"]], bevel=0.006)
+    mb = MB()
+    mb.prism_uv([(262, 64), (598, 64), (598, 65.2), (262, 65.2)], DECK_Y[0] - 0.006, DECK_Y[0] + 0.05)
+    mb.build("deck_trim", [M["trim"]])
+    mb = MB()
+    mb.prism_uv([(268, 71.2), (592, 71.2), (592, 72.4), (268, 72.4)], DECK_Y[0] + 0.004, DECK_Y[0] + 0.05)
+    mb.build("deck_inlay", [M["inlay"]])
+    mb = MB()
+    hex_rivets(mb, [(u, 73.8) for u in range(282, 590, 34)], 1.6, DECK_Y[0] - 0.015, DECK_Y[0] + 0.03)
+    mb.build("deck_rivets", [M["trim"]])
+    return deck
+
+
+def build_hub(M):
+    opening = inset_polygon(HUB_OUTER, HUB_RIM)
+    mb = MB()
+    mb.prism_uv(inset_polygon(HUB_OUTER, HUB_RIM * 0.5), HUB_FACE_Y, HUB_FACE_Y + 0.04)
+    mb.build("hub_glass", [M["hub_glass"]])
+    mb = MB()
+    mb.ring_uv(HUB_OUTER, opening, *HUB_FRAME_Y)
+    mb.build("hub_frame", [M["frame"]], bevel=0.014)
+    # a hair-thin Xenonite line just inside the rim, as on the pods
+    mb = MB()
+    mb.ring_uv(inset_polygon(HUB_OUTER, HUB_RIM - 3.0), inset_polygon(HUB_OUTER, HUB_RIM - 1.9),
+               HUB_FRAME_Y[0] - 0.006, HUB_FRAME_Y[0] + 0.03)
+    mb.build("hub_inlay", [M["inlay"]])
+    # docking beacons in the obsidian's pointed ends
+    cy = HUB_OUTER[2][1]
+    tip_l, tip_r = opening[5][0], opening[2][0]
+    mb = MB()
+    for u in (tip_l + 13, tip_r - 13):
+        mb.gem_uv([(u - 5, cy), (u, cy - 6), (u + 5, cy), (u, cy + 6)], HUB_FACE_Y - 0.03, HUB_FACE_Y + 0.02, 0.04)
+    mb.build("hub_gems", [M["gem"]])
+    mb = MB()
+    top, bot = HUB_OUTER[0][1] + HUB_RIM / 2.0, HUB_OUTER[3][1] - HUB_RIM / 2.0
+    pts = [(u, top) for u in range(292, 572, 40)] + [(u, bot) for u in range(292, 572, 40)]
+    hex_rivets(mb, pts, 2.0, HUB_FRAME_Y[0] - 0.03, HUB_FRAME_Y[0] + 0.02)
+    mb.build("hub_rivets", [M["trim"]])
+    return {"open_front": [P(u, v, HUB_FRAME_Y[0]) for u, v in opening],
+            "open_glass": [P(u, v, HUB_FRAME_Y[0]) + Vector((0, HUB_FACE_Y - HUB_FRAME_Y[0], 0)) for u, v in opening]}
+
+
+def build_pod(M, idx, cx, cy, r_in, r_xeno, r_out, y_front, y_glass, mats, rivets=True, back_plate=True):
+    """One hexagonal Xenonite containment pod: bronze collar, faceted teal crystal rim and a
+    recessed self-lit obsidian alcove.  Returns the alcove hexagon in 3D for the layout."""
+    tag = f"pod{idx}"
+    if back_plate:      # rotated hexagon behind the collar: a 12-point crystalline outline
+        mb = MB()
+        mb.prism_uv(hexagon(cx, cy, r_out - 2.0, 30.0), y_glass + 0.07, y_glass + 0.36)
+        mb.build(tag + "_back", [M["strand"]], bevel=0.01)
+    mb = MB()
+    mb.ring_uv(hexagon(cx, cy, r_out), hexagon(cx, cy, r_xeno), y_front, y_front + 0.42)
+    mb.build(tag + "_collar", [mats["collar"]], bevel=0.012)
+    mb = MB()
+    mb.slope_ring_uv(hexagon(cx, cy, r_xeno + 0.6), hexagon(cx, cy, r_in), y_front + 0.02, y_glass, y_front + 0.4)
+    mb.build(tag + "_crystal", [M["xeno"]])
+    centre = P(cx, cy, y_glass)
+    mb = MB()
+    mb.prism_uv(hexagon(cx, cy, r_in + 0.6), y_glass, y_glass + 0.03)
+    mb.build(tag + "_glass", [mats["glass"]], origin=centre)
+    if rivets:
+        mb = MB()
+        hex_rivets(mb, hexagon(cx, cy, (r_out + r_xeno) / 2.0), 1.7, y_front - 0.025, y_front + 0.02)
+        mb.build(tag + "_rivets", [M["trim"]])
+    return {"centre": centre, "hex": [P(u, v, y_glass) for u, v in hexagon(cx, cy, r_in)]}
+
+
+def build_controls(M):
+    mb = MB()
+    mb.prism_uv(CTRL_BRACKET, CTRL_Y + 0.06, CTRL_Y + 0.5)
+    mb.build("ctrl_bracket", [M["frame"]], bevel=0.01)
+    mb = MB()
+    mb.prism_uv([(596, 77), (612, 77), (606, 84), (600, 84)], CTRL_Y + 0.05, CTRL_Y + 0.3)
+    mb.build("ctrl_hanger", [M["trim"]], bevel=0.006)
+    out = {}
+    for name, (u, v) in (("minimize", CTRL_MIN), ("close", CTRL_CLOSE)):
+        out[name] = build_pod(M, name, u, v, CTRL_R, CTRL_R + 1.6, CTRL_R + 3.6, CTRL_Y, CTRL_Y + 0.07,
+                              {"collar": M["trim"], "glass": M["btn_glass"]}, rivets=False, back_plate=False)
+    return out
+
+
+def _strand_width(rng):
+    return rng.choice((0.45, 0.55, 0.65, 0.75, 0.9, 1.05, 1.3)) * PIX
+
+
+def build_left_wing(mb, W):
+    """Long brush of golden filaments with Warren-truss scaffolding that splits into ragged
+    prongs, each tapering to a needle point (left flank)."""
+    rng = random.Random(W["seed"])
+    root, tip, base = W["root"], W["tip"], W["base"]
+    span = root - tip
+    (t0, t1), (b0, b1) = W["top"], W["bot"]
+
+    def U(t):
+        return root - span * t
+
+    def V(s, t):
+        t = max(0.0, t)
+        top, bot = t0 + (t1 - t0) * t, b0 + (b1 - b0) * t
+        return top + s * (bot - top)
+
+    def prong_of(s):
+        best = None
+        for sc, hw, ln in W["prongs"]:
+            d = abs(s - sc) / hw
+            if d < 1.0:
+                reach = base + (ln - base) * (1.0 - d ** 1.3)
+                if best is None or reach > best[1]:
+                    best = (sc, reach, ln)
+        return best
+
+    def path_v(s, t, pr):
+        """Strand height: runs with the band, then converges onto its prong's centre line."""
+        v = V(s, t)
+        t_c = base * 0.8
+        if pr is None or t <= t_c:
+            return v
+        sc, _, ln = pr
+        f = min(1.0, (t - t_c) / max(1e-3, ln - t_c))
+        f = f * f * (3.0 - 2.0 * f)
+        return v + (V(sc, t) - v) * f * W.get("converge", 0.6)
+
+    for _ in range(W["n"]):
+        s = rng.random()
+        pr = prong_of(s)
+        reach = pr[1] if pr else base * rng.uniform(0.7, 1.05)
+        t_end = reach * (rng.uniform(0.86, 1.0) if rng.random() < 0.55 else rng.uniform(0.25, 0.86))
+        q = rng.random()
+        if q < STRAND_THROUGH:          # starts deep in the core: crosses a slit or two
+            t_start = -(rng.uniform(root + 10, CX - 24) - root) / span
+        elif q < 0.86:
+            t_start = -rng.uniform(-3, 6) / span
+        else:
+            t_start = rng.uniform(0.05, 0.5) * t_end
+        knots = [t_start + (t_end - t_start) * k / 4.0 for k in range(5)]
+        y = rng.uniform(0.25, 1.3)
+        w = _strand_width(rng)
+        mat, var = (0 if rng.random() < 0.55 else 1), rng.random()
+        jit = rng.uniform(-1.0, 1.0)
+        for ta, tb in zip(knots, knots[1:]):
+            mb.beam(P(U(ta), path_v(s, ta, pr) + jit, y), P(U(tb), path_v(s, tb, pr) + jit, y), w, w * 1.4,
+                    mat=mat, var=var)
+    # prong spars: tapered blades down each prong's centre line, ending in needle points
+    for sc, _, ln in W["prongs"]:
+        pr = (sc, ln, ln)
+        y = 0.6 + rng.uniform(-0.05, 0.05)
+        knots = [ln * k / 8.0 for k in range(9)]
+        for k, (ta, tb) in enumerate(zip(knots, knots[1:])):
+            wa = (3.4 - 2.6 * ta / ln) * PIX
+            wb = (3.4 - 2.6 * tb / ln) * PIX if k < 7 else 0.2 * PIX
+            mb.taper(P(U(ta), path_v(sc, ta, pr), y), P(U(tb), path_v(sc, tb, pr), y), wa, wb, mat=2, var=0.7)
+        for _ in range(3):           # extra hair-thin needles running on past the spar tip
+            ta = ln * rng.uniform(0.55, 0.85)
+            ue = max(2.0, U(ln) - rng.uniform(-4, 10))
+            mb.taper(P(U(ta), path_v(sc, ta, pr) + rng.uniform(-3, 3), 0.5), P(ue, V(sc, ln) + rng.uniform(-4, 4), 0.5),
+                     rng.uniform(1.0, 1.7) * PIX, 0.15 * PIX, mat=0, var=0.95)
+    # edge spars along the top and bottom of the solid part of the band
+    for s in (0.015, 0.985):
+        te = base * rng.uniform(0.95, 1.1)
+        mb.taper(P(U(0.0), V(s, 0.0), 0.62), P(U(te), V(s, te), 0.62), 3.6 * PIX, 1.0 * PIX, mat=2, var=0.6)
+    # Warren-truss scaffolding inside the solid part of the band
+    t, stations = 0.02, []
+    while t < base * 0.95:
+        stations.append(t)
+        t += 0.072 + rng.uniform(-0.012, 0.012)
+    for i, ts in enumerate(stations):
+        w = (1.5 - 0.6 * ts) * PIX
+        mb.beam(P(U(ts), V(0.015, ts), 0.66), P(U(ts), V(0.985, ts), 0.66), w, w, mat=2, var=0.5)
+        if i + 1 < len(stations):
+            tn = stations[i + 1]
+            sa, sb = (0.015, 0.985) if i % 2 == 0 else (0.985, 0.015)
+            mb.beam(P(U(ts), V(sa, ts), 0.7), P(U(tn), V(sb, tn), 0.7), w * 0.8, w * 0.8, mat=1, var=0.6)
+            if i % 3 == 1:            # an extra half-brace: angular, asymmetric scaffolding
+                mb.beam(P(U(ts), V(0.5, ts), 0.74), P(U(tn), V(0.015, tn), 0.74), w * 0.6, w * 0.6, mat=1, var=0.4)
+    # short vertical scratches and long diagonal needles across the field
+    for _ in range(12):
+        ts = rng.uniform(0.05, base)
+        s0 = rng.uniform(0.0, 0.7)
+        mb.beam(P(U(ts), V(s0, ts), 0.9), P(U(ts) + rng.uniform(-3, 3), V(s0 + rng.uniform(0.15, 0.4), ts), 0.9),
+                0.7 * PIX, 0.9 * PIX, mat=1, var=rng.random())
+    for _ in range(max(4, W["n"] // 22)):
+        ang = math.radians(rng.choice((-1, 1)) * rng.uniform(3, 10))
+        length = rng.uniform(40, 100)
+        ta, s = rng.uniform(0.08, base), rng.uniform(0.15, 0.85)
+        ua = U(ta)
+        mb.beam(P(ua, V(s, ta), rng.uniform(0.3, 1.2)), P(ua - length, V(s, ta) + math.tan(ang) * length, 0.8),
+                0.8 * PIX, 1.1 * PIX, mat=0, var=rng.uniform(0.3, 1.0))
+
+
+def build_right_wing(mb, gems, W):
+    """Jagged stepped struts (top and bottom edges step in at different places), grid lattice,
+    angular X-bracing and amber crystal shards, needles out to fine points (right flank)."""
+    rng = random.Random(W["seed"])
+    root, tip, tops, bots = W["root"], W["tip"], W["top"], W["bot"]
+
+    def edge_at(steps, u):
+        for ue, v in steps:
+            if u <= ue:
+                return v
+        return None
+
+    bounds = sorted({ue for ue, _ in tops} | {ue for ue, _ in bots})
+
+    def reach_of(v):
+        u = root
+        for ub in bounds:
+            m = (u + ub) / 2.0
+            tp, bt = edge_at(tops, m), edge_at(bots, m)
+            if tp is None or bt is None or not (tp + 0.8 <= v <= bt - 0.8):
+                return u
+            u = ub
+        return u
+
+    v_lo, v_hi = tops[0][1], bots[0][1]
+    for _ in range(W["n"]):
+        v = rng.uniform(v_lo, v_hi)
+        reach = reach_of(v)
+        if reach <= root + 8:
             continue
-        # lower rib end hanging under the frame / keel
-        yf, depth = 0.6, 0.25
-        sect = fluted_section(X(u0), X(u1), yf, depth, 1)
-        mb.column(sect, Z(vb - 10, yf), Z(380, yf))
-        mb.prism_uv(foot_poly(u0, u1, vb, pointed=True), yf - 0.02, yf + depth + 0.02)
-    mb.build("baffle_ribs", [M["rib"]], bevel=0.012)
-
-    # --- stepped strand-bronze bulkheads ---------------------------------------------
-    mb = MB()
-    for u0, v0, u1, v1, y0, y1, steps, side in BULKHEADS:
-        mb.prism_uv(stair_poly(u0, v0, u1, v1, steps, side), y0, y1)
-    mb.build("bulkheads", [M["strand"]], bevel=0.01)
-
-    # --- golden filament fields, needles, trusses, ladder, crystal fins ----------------
-    mb = MB()
-    for side, vc, half, tip, inner, count in BANDS:
-        for i in range(count):
-            d = min(1.0, abs(rng.gauss(0.0, 0.5)))
-            v = vc + (1 if rng.random() < 0.5 else -1) * d * half
-            reach = (70 if side == "L" else 40) * d ** 1.5 + rng.uniform(0, 14)
-            if rng.random() < 0.25:
-                reach += rng.uniform(0, 40 if side == "L" else 20)     # ragged, brushy tips
-            front = rng.random() < 0.16      # weave in front of the outer ribs (never in front of L1/R1)
-            y = rng.uniform(-0.26, -0.12) if front else rng.uniform(0.25, 1.35)
-            hide = front or v < 62      # end behind L1/R1 so nothing pokes into the roof air
-            if side == "L":
-                ua = tip + reach
-                ub = rng.uniform(124, 141) if hide else inner + rng.uniform(0, 18)
-            else:
-                ua = rng.uniform(635, 652) if hide else inner - rng.uniform(0, 18)
-                ub = tip - reach
-            if ub - ua < 6:
-                continue
-            t = rng.choice((0.55, 0.65, 0.75, 0.85, 0.95, 1.1, 1.3, 1.7)) * PIX
-            tilt = rng.uniform(-2.0, 2.0)
-            bright = rng.random() < 0.7
-            mb.beam(P(ua, v + tilt, y), P(ub, v - tilt, y), t, t * 1.4, mat=0 if bright else 1, var=rng.random())
-        # diagonal needles scratching across the field
-        for i in range(max(3, count // 14)):
-            ang = math.radians(rng.choice((-1, 1)) * rng.uniform(4, 14))
-            length = rng.uniform(40, 100) if side == "L" else rng.uniform(30, 60)
-            v = vc + rng.uniform(-0.7, 0.7) * half
-            if side == "L":
-                ua = tip + rng.uniform(8, 40)
-                ub = ua + length
-            else:
-                ub = tip - rng.uniform(4, 22)
-                ua = ub - length
-            dv = math.tan(ang) * length / 2
-            y = rng.uniform(0.3, 1.2)
-            mb.beam(P(ua, v - dv, y), P(ub, v + dv, y), 0.9 * PIX, 1.2 * PIX, mat=0, var=rng.uniform(0.3, 1.0))
-    # open Warren trusses in the left fields
-    for vc, half, posts in ((112, 54, (20, 42)), (364, 48, (28, 48))):
-        top, bot = vc - half * 0.78, vc + half * 0.78
-        for u in posts:
-            mb.beam(P(u, top, 0.7), P(u, bot, 0.7), 1.4 * PIX, 1.4 * PIX, mat=0, var=0.6)
-        mb.beam(P(posts[0], top, 0.72), P(posts[1], bot, 0.72), 1.0 * PIX, 1.0 * PIX, mat=1, var=0.5)
-        mb.beam(P(posts[0], bot, 0.74), P(posts[1], top, 0.74), 1.0 * PIX, 1.0 * PIX, mat=1, var=0.5)
-        mb.beam(P(posts[1], top, 0.72), P(posts[1] + 22, bot, 0.72), 1.0 * PIX, 1.0 * PIX, mat=1, var=0.4)
-    # open grid lattice on the right wing
-    for side, vc, half, tip, inner, count in BANDS:
-        if side != "R":
+        ub = reach + rng.uniform(-3, 2) if rng.random() < 0.45 else root + (reach - root) * rng.uniform(0.3, 1.0)
+        q = rng.random()
+        if q < STRAND_THROUGH:
+            ua = rng.uniform(CX + 24, root - 10)
+        elif q < 0.86:
+            ua = root + rng.uniform(-6, 3)
+        else:
+            ua = root + (ub - root) * rng.uniform(0.1, 0.6)
+        if ub - ua < 6:
             continue
-        top, bot = vc - half * 0.82, vc + half * 0.82
-        for k, u in enumerate(LATTICE_POSTS):
-            shrink = half * 0.12 * k
-            mb.beam(P(u, top + shrink, 0.45), P(u, bot - shrink, 0.45), 1.1 * PIX, 1.1 * PIX, mat=0, var=0.35)
-        for f in (0.0, 0.5, 1.0):
-            vv = top + (bot - top) * f
-            mb.beam(P(LADDER[1], vv, 0.47), P(LATTICE_POSTS[-1] + 4, vv, 0.47), 0.9 * PIX, 0.9 * PIX, mat=1, var=0.6)
-        mb.beam(P(LATTICE_POSTS[0], top, 0.5), P(LATTICE_POSTS[2], bot, 0.5), 0.8 * PIX, 0.8 * PIX, mat=1, var=0.5)
-    # the ladder truss on the right (a nod to the movie's lattice ladder)
-    lu0, lu1, lvt, lvb = LADDER
-    for u in (lu0, lu1):
-        mb.beam(P(u, lvt, 0.3), P(u, lvb, 0.3), 1.3 * PIX, 1.3 * PIX, mat=1, var=0.9)
-    v = lvt + 4
-    while v < lvb - 2:
-        mb.beam(P(lu0, v, 0.31), P(lu1, v, 0.31), 1.1 * PIX, 1.1 * PIX, mat=1, var=0.7)
-        v += 7
-    mb.build("filaments", [M["fil"], M["fil_dim"]])
+        w = _strand_width(rng)
+        tilt = rng.uniform(-0.8, 0.8)
+        mb.beam(P(ua, v + tilt, rng.uniform(0.25, 1.3)), P(ub, v - tilt, rng.uniform(0.25, 1.3)), w, w * 1.4,
+                mat=0 if rng.random() < 0.55 else 1, var=rng.random())
+    # stair-stepped edge spars: treads + risers along the top and the bottom edge
+    for steps, sign in ((tops, -1), (bots, 1)):
+        u_prev, v_prev = root, steps[0][1]
+        for k, (ue, v) in enumerate(steps):
+            if k:
+                mb.beam(P(u_prev, v_prev - sign * 1.0, 0.6), P(u_prev, v + sign * 1.0, 0.6), 2.0 * PIX, 2.0 * PIX,
+                        mat=2, var=0.7)
+                # amber shard jutting out of the stair corner
+                if k < len(steps):
+                    if sign < 0:
+                        gems.gem_uv([(u_prev - 3, v_prev + 2), (u_prev + 14, v_prev - 9), (u_prev + 20, v_prev - 6),
+                                     (u_prev + 2, v_prev + 4)], -0.12, -0.08, 0.05)
+                    else:
+                        gems.gem_uv([(u_prev - 3, v_prev - 2), (u_prev + 12, v_prev + 8), (u_prev + 18, v_prev + 5),
+                                     (u_prev + 2, v_prev - 4)], -0.12, -0.08, 0.05)
+            mb.beam(P(u_prev - (1.0 if k else 0), v, 0.6), P(ue, v, 0.6), (2.4 - 0.3 * k) * PIX, 2.2 * PIX, mat=2,
+                    var=0.7)
+            u_prev, v_prev = ue, v
+    # full-height struts at the step boundaries, with angular X-bracing between them
+    posts = [root + 6] + [b for b in bounds[:-1]]
+    for k, u in enumerate(posts):
+        tp, bt = edge_at(tops, u + 0.5), edge_at(bots, u + 0.5)
+        if tp is None or bt is None:
+            continue
+        mb.beam(P(u, tp, 0.64), P(u, bt, 0.64), 1.7 * PIX, 1.7 * PIX, mat=2, var=0.6)
+        if k + 1 < len(posts):
+            un = posts[k + 1]
+            tn, bn = edge_at(tops, un - 0.5), edge_at(bots, un - 0.5)
+            mb.beam(P(u, tp + 2, 0.7), P(un, bn - 2, 0.7), 1.0 * PIX, 1.0 * PIX, mat=1, var=0.5)
+            if k % 2 == 0:
+                mb.beam(P(u, bt - 2, 0.72), P(un, tn + 2, 0.72), 0.9 * PIX, 0.9 * PIX, mat=1, var=0.5)
+    # the film's ladder truss, standing just outside the core
+    if W.get("ladder"):
+        lu0, lu1, lv0, lv1 = W["ladder"]
+        for u in (lu0, lu1):
+            mb.beam(P(u, lv0, 0.16), P(u, lv1, 0.16), 1.5 * PIX, 1.5 * PIX, mat=2, var=0.8)
+        v = lv0 + 3
+        while v < lv1 - 1:
+            mb.beam(P(lu0, v, 0.17), P(lu1, v, 0.17), 1.0 * PIX, 1.0 * PIX, mat=1, var=0.7)
+            v += 5.5
+    # needles from the outermost steps on to fine points
+    tp, bt = tops[-1][1], bots[-1][1]
+    u_last = min(tops[-1][0], bots[-1][0])
+    for j in range(7):
+        v = tp + (bt - tp) * (j + 0.5) / 7.0 + rng.uniform(-2, 2)
+        end = tip - rng.uniform(0, 14) - abs(j - 3) * 3
+        mb.taper(P(u_last - rng.uniform(10, 40), v, 0.55), P(end, v + rng.uniform(-3, 3), 0.55),
+                 rng.uniform(1.2, 2.0) * PIX, 0.2 * PIX, mat=0, var=0.9)
+    # long jagged needles poking out of the first stair corners
+    for k in (0, 1):
+        u, v = tops[k]
+        mb.taper(P(u - 10, v + 3, 0.4), P(u + 44 + 10 * k, v - 7 - 3 * k, 0.4), 1.4 * PIX, 0.2 * PIX, mat=0, var=1.0)
+        u, v = bots[k]
+        mb.taper(P(u - 10, v - 3, 0.4), P(u + 40 + 14 * k, v + 6 + 2 * k, 0.4), 1.4 * PIX, 0.2 * PIX, mat=0, var=1.0)
 
-    mb = MB()
-    for poly in FINS:
-        mb.gem_uv(poly, -0.20, -0.16, 0.06)
-    mb.build("crystal_fins", [M["fin"]])
 
-    # --- record the design geometry the layout is projected from --------------------
-    info["opening_front"] = [P(u, v, FRAME_Y[0]) for u, v in octagon(OPEN, OPEN_CH)]
-    # where the opening's inner walls meet the recessed glass: same x/z, pushed back in depth
-    info["opening_glass"] = [P(u, v, FRAME_Y[0]) + Vector((0, GLASS_Y - FRAME_Y[0], 0))
-                             for u, v in octagon(OPEN, OPEN_CH)]
-    info["flange_front"] = [P(u, v, FLANGE_Y[0]) for u, v in FLANGE]
-    zl = Z(LEDGE[0][1], LEDGE_Y[0])
-    info["ledge_top_front"] = [Vector((X(u), LEDGE_Y[0], zl)) for u in (LEDGE[0][0], LEDGE[1][0])]
-    info["ledge_top_back"] = [Vector((X(u), LEDGE_Y[1], zl)) for u in (LEDGE[0][0], LEDGE[1][0])]
-    l1 = next(r for r in RIBS if r[0] == "L1")
-    r1 = next(r for r in RIBS if r[0] == "R1")
-    info["rib_l1_inner"] = P(l1[2] + 3, LEDGE[0][1], l1[5])   # capital/collar overhang = 3px
-    info["rib_r1_inner"] = P(r1[1] - 3, LEDGE[0][1], r1[5])
+def build_hull(M):
+    info = {}
+    build_fins(M)
+    build_deck(M)
+    info["hub"] = build_hub(M)
+    info["pods"] = [build_pod(M, i, cx, cy, POD_R_IN, POD_R_XENO, POD_R_OUT, POD_FRONT_Y, POD_GLASS_Y,
+                              {"collar": M["frame"], "glass": M["pod_glass"]})
+                    for i, (cx, cy) in enumerate(PODS)]
+    info["controls"] = build_controls(M)
+    mb, gems = MB(), MB()
+    for W in LEFT_WINGS:
+        build_left_wing(mb, W)
+    for W in RIGHT_WINGS:
+        build_right_wing(mb, gems, W)
+    mb.build("filament_wings", [M["fil"], M["fil_dim"], M["trim"]])
+    gems.build("amber_shards", [M["amber"]])
+    # --- the design geometry the layout is projected from -----------------------------
+    z_top = Z(DECK_TOP, DECK_Y[0])
+    xs = (X(DECK_SLAB[0][0]), X(DECK_SLAB[1][0]))
+    info["deck_front"] = [Vector((x, DECK_Y[0], z_top)) for x in xs]
+    info["deck_back"] = [Vector((x, DECK_WALK_BACK_Y, z_top)) for x in xs]
     return info
 
 
@@ -1302,42 +1607,70 @@ def project(sc, cam, co):
     return (ndc.x * sc.render.resolution_x, (1.0 - ndc.y) * sc.render.resolution_y)
 
 
+def _hex_apothem(c, pts):
+    """Smallest distance from point ``c`` to the edges of the convex polygon ``pts`` (image space)."""
+    best = float("inf")
+    for (x0, y0), (x1, y1) in zip(pts, pts[1:] + pts[:1]):
+        ex, ey = x1 - x0, y1 - y0
+        best = min(best, abs(ex * (c[1] - y0) - ey * (c[0] - x0)) / math.hypot(ex, ey))
+    return best
+
+
 def hull_layout(sc, cam, info):
     sc.render.resolution_x, sc.render.resolution_y = HULL_W, HULL_H
     bpy.context.view_layer.update()
     # self-check: the design-space helper P() must agree with the real camera projection
-    for u, v, y in ((0, 0, 0.0), (760, 480, 0.7), (CX, 51, -0.16), (123, 400, 1.3)):
+    for u, v, y in ((0, 0, 0.0), (HULL_W, HULL_H, 0.7), (CX, 61, -0.36), (123, 400, 1.3)):
         pu, pv = project(sc, cam, P(u, v, y))
         assert abs(pu - u) < 1e-3 and abs(pv - v) < 1e-3, (u, v, y, pu, pv)
 
-    def bbox(points):
-        pts = [project(sc, cam, p) for p in points]
-        us, vs = [p[0] for p in pts], [p[1] for p in pts]
-        return min(us), min(vs), max(us), max(vs), pts
+    def proj(points):
+        return [project(sc, cam, p) for p in points]
 
-    f0, f1 = bbox(info["opening_front"]), bbox(info["opening_glass"])
-    # visible glass = opening at the frame face AND at the glass plane (the sill shows below)
-    vu0, vv0 = max(f0[0], f1[0]), max(f0[1], f1[1])
-    vu1, vv1 = min(f0[2], f1[2]), min(f0[3], f1[3])
-    inset = math.ceil(OPEN_CH / 2.0) + 2          # chamfered corners + frame bevel
-    bx0, by0 = math.ceil(vu0 + inset), math.ceil(vv0 + inset)
-    bx1, by1 = math.floor(vu1 - inset), math.floor(vv1 - inset)
-    outline = [[round(u, 1), round(min(max(v, vv0), vv1), 1)] for u, v in f0[4]]
-
-    fl = bbox(info["flange_front"])
-    top_u0, top_u1 = fl[4][0][0], fl[4][1][0]
-    tins = 6
-    tx0, ty0 = math.ceil(max(top_u0, fl[0]) + tins), math.ceil(fl[1] + 5)
-    tx1, ty1 = math.floor(min(top_u1, fl[2]) - tins), math.floor(fl[3] - 5)
-
-    front = [project(sc, cam, p) for p in info["ledge_top_front"]]
-    back = [project(sc, cam, p) for p in info["ledge_top_back"]]
+    # --- roof: the deck's walking strip, from its front edge back to the fins' front plane
+    front, back = proj(info["deck_front"]), proj(info["deck_back"])
     roof_front, roof_back = front[0][1], back[0][1]
-    l_in = project(sc, cam, info["rib_l1_inner"])[0]
-    r_in = project(sc, cam, info["rib_r1_inner"])[0]
-    # walkable span (pixel-edge coordinates) with 1px clearance from the rib capitals
-    roof_left = math.ceil(max(front[0][0], back[0][0], l_in)) + 1
-    roof_right = math.floor(min(front[1][0], back[1][0], r_in)) - 1
+    roof_left = math.ceil(max(front[0][0], back[0][0])) + 2
+    roof_right = math.floor(min(front[1][0], back[1][0])) - 2
+
+    # --- hub: visible obsidian = rim opening at the rim face AND at the glass plane (the sill
+    # shows below); hub_rect = the rectangle inscribed in both, inset by HUB_RECT_INSET
+    of, og = proj(info["hub"]["open_front"]), proj(info["hub"]["open_glass"])
+    ih, iv = HUB_RECT_INSET
+    hy0 = math.ceil(max(min(p[1] for p in of), min(p[1] for p in og)) + iv)
+    hy1 = math.floor(min(max(p[1] for p in of), max(p[1] for p in og)) - iv)
+    spans = [polygon_span(poly, v) for poly in (of, og) for v in (hy0, hy1)]
+    hx0 = math.ceil(max(sp[0] for sp in spans) + ih)
+    hx1 = math.floor(min(sp[1] for sp in spans) - ih)
+    hub_outline = [[round(u, 1), round(v, 1)] for u, v in of]
+
+    # --- trophy pods (TrophyId::ALL order)
+    pods = []
+    for name, pod in zip(TROPHIES, info["pods"]):
+        c = project(sc, cam, pod["centre"])
+        hexp = proj(pod["hex"])
+        apo = _hex_apothem(c, hexp)
+        cx, cy = int(round(c[0])), int(round(c[1]))
+        outer_apo = POD_R_OUT * math.sqrt(3) / 2.0
+        pods.append({
+            "id": name,
+            "cx": cx,
+            "cy": cy,
+            "radius": int(math.floor(apo)) - 1,                 # dark disk guaranteed inside the alcove
+            "label_y": int(round(c[1] + (apo + outer_apo) / 2.0)),   # mid-line of the lower bronze rim
+            "hex": [[round(u, 1), round(v, 1)] for u, v in hexp],
+        })
+
+    # --- controls
+    def button(key):
+        b = info["controls"][key]
+        c = project(sc, cam, b["centre"])
+        return int(round(c[0])), int(round(c[1])), int(math.floor(_hex_apothem(c, proj(b["hex"])))) - 1
+
+    mcx, mcy, br = button("minimize")
+    ccx, ccy, _ = button("close")
+    bar_h = 18
+    hub_w, hub_h = hx1 - hx0, hy1 - hy0
     return {
         "width": HULL_W,
         "height": HULL_H,
@@ -1346,19 +1679,27 @@ def hull_layout(sc, cam, info):
         "roof_right": roof_right,
         "roof_front_y": round(roof_front, 2),
         "roof_back_y": round(roof_back, 2),
-        "bay_rect": [bx0, by0, bx1 - bx0, by1 - by0],
-        "bay_outline": outline,
-        "bay_chamfer_px": OPEN_CH,
-        "title_bar_rect": [tx0, ty0, tx1 - tx0, ty1 - ty0],
+        "trophy_pods": pods,
+        "hub_rect": [hx0, hy0, hub_w, hub_h],
+        "hub_outline": hub_outline,
+        "controls_anchor": {
+            "minimize_cx": mcx, "minimize_cy": mcy,
+            "close_cx": ccx, "close_cy": ccy,
+            "button_radius": br,
+            "action_bar_y": hy0 + hub_h - 4 - bar_h // 2,
+            "action_bar_cx": hx0 + hub_w // 2,
+            "action_bar_w": hub_w - 12,
+            "action_bar_h": bar_h,
+        },
     }
 
 
-def render_hull(args, sc, tmp, rng):
+def render_hull(args, sc, tmp):
     clear_objects()
     setup_render(sc, args.samples, filter_width=1.2, denoise=True)
-    bay_emit = calibrate_emission(sc, tmp, [BAY_TOP_GREY, BAY_BOTTOM_GREY])
-    M = hull_materials(bay_emit)
-    info = build_hull(M, rng)
+    emit = calibrate_emission(sc, tmp, [HUB_TOP_GREY, HUB_BOTTOM_GREY, POD_CORE_GREY, POD_EDGE_GREY])
+    M = hull_materials(emit)
+    info = build_hull(M)
     cam = hull_camera(sc)
     hull_lights(sc)
     layout = hull_layout(sc, cam, info)
@@ -1768,21 +2109,32 @@ def render_trophies(args, sc, tmp, rng):
     return out
 
 
+
 # =====================================================================================
 # Preview + checks
 # =====================================================================================
-def desktop_background(w, h):
+LUMA = (0.2126, 0.7152, 0.0722)
+
+
+def desktop_background(w, h, light=False):
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     t = yy / max(1, h - 1)
-    top, bot = np.array([22, 40, 78], np.float32), np.array([7, 13, 30], np.float32)
+    if light:
+        top, bot = np.array([206, 220, 236], np.float32), np.array([150, 172, 200], np.float32)
+        blob_col, icon = np.array([30, 24, 10], np.float32), np.array([60, 70, 90])
+    else:
+        top, bot = np.array([22, 40, 78], np.float32), np.array([7, 13, 30], np.float32)
+        blob_col, icon = np.array([30, 46, 80], np.float32), np.array([180, 190, 210])
     img = top * (1 - t[..., None]) + bot * t[..., None]
     blob = np.exp(-(((xx - w * 0.72) / (w * 0.35)) ** 2 + ((yy - h * 0.25) / (h * 0.4)) ** 2))
-    img += blob[..., None] * np.array([30, 46, 80], np.float32)
+    img += blob[..., None] * blob_col
     stripes = ((xx + yy) // 18 % 2 == 0).astype(np.float32)
     img += stripes[..., None] * 6.0
-    for i in range(5):    # fake desktop icons so the click-through gaps are obvious
-        y0 = 30 + i * 70
-        img[y0:y0 + 40, 14:54] = (img[y0:y0 + 40, 14:54] * 0.3 + np.array([180, 190, 210]) * 0.7)
+    for i in range(7):    # fake desktop icons so the click-through gaps are obvious
+        for x0 in (14, w - 54):
+            y0 = 30 + i * 74
+            if y0 + 40 < h - 30:
+                img[y0:y0 + 40, x0:x0 + 40] = img[y0:y0 + 40, x0:x0 + 40] * 0.3 + icon * 0.7
     img[h - 30:h] = np.array([16, 18, 24], np.float32)   # taskbar
     return np.clip(img, 0, 255).astype(np.uint8)
 
@@ -1795,113 +2147,190 @@ def checker(w, h, s=8):
 
 
 def draw_rect(img, x, y, w, h, color):
-    img[y, x:x + w] = color
-    img[y + h - 1, x:x + w] = color
-    img[y:y + h, x] = color
-    img[y:y + h, x + w - 1] = color
+    H, W = img.shape[:2]
+    x0, y0, x1, y1 = max(0, x), max(0, y), min(W, x + w), min(H, y + h)
+    if x1 <= x0 or y1 <= y0:
+        return
+    img[y0, x0:x1] = color
+    img[y1 - 1, x0:x1] = color
+    img[y0:y1, x0] = color
+    img[y0:y1, x1 - 1] = color
+
+
+def draw_circle(img, cx, cy, r, color, width=1.0):
+    H, W = img.shape[:2]
+    yy, xx = np.mgrid[0:H, 0:W]
+    d = np.hypot(xx - cx, yy - cy)
+    img[np.abs(d - r) < width * 0.6] = color
+
+
+def paste(dst, src, x0, y0):
+    """composite_over that clips ``src`` to ``dst``."""
+    h, w = src.shape[:2]
+    H, W = dst.shape[:2]
+    sx0, sy0 = max(0, -x0), max(0, -y0)
+    sx1, sy1 = min(w, W - x0), min(h, H - y0)
+    if sx1 > sx0 and sy1 > sy0:
+        composite_over(dst, src[sy0:sy1, sx0:sx1], x0 + sx0, y0 + sy0)
+
+
+def rocky_prop():
+    """First idle frame of the 96px Rocky sheet (preview only) and the row his feet are on."""
+    if not os.path.exists(ROCKY_SHEET):
+        return None, 0
+    frame = load_png_rgba(ROCKY_SHEET)[0:96, 0:96]
+    rows = np.nonzero(frame[..., 3].max(axis=1) > 0)[0]
+    return frame, (int(rows.max()) - 5 if len(rows) else 90)      # shadow ellipse sits ~5px below his feet
+
+
+def place_scene(dst, hull, layout, trophies, rocky, x0, y0):
+    paste(dst, hull, x0, y0)
+    if layout:
+        for name, pod in zip(TROPHIES, layout.get("trophy_pods", [])):
+            img = trophies.get(name)
+            if img is not None:
+                paste(dst, img, x0 + pod["cx"] - TROPHY_PX // 2, y0 + pod["cy"] - TROPHY_PX // 2)
+        frame, feet = rocky
+        if frame is not None:
+            rx = layout["roof_left"] + int((layout["roof_right"] - layout["roof_left"]) * 0.38)
+            paste(dst, frame, x0 + rx - 48, y0 + layout["roof_y"] - feet)
+
+
+def annotate(ann, layout):
+    hx, hy, hw, hh = layout["hub_rect"]
+    draw_rect(ann, hx, hy, hw, hh, (61, 220, 180))
+    ca = layout["controls_anchor"]
+    bw, bh = ca["action_bar_w"], ca["action_bar_h"]
+    draw_rect(ann, ca["action_bar_cx"] - bw // 2, ca["action_bar_y"] - bh // 2, bw, bh, (90, 200, 255))
+    for k in ("minimize", "close"):
+        draw_circle(ann, ca[k + "_cx"], ca[k + "_cy"], ca["button_radius"], (90, 200, 255))
+    for pod in layout["trophy_pods"]:
+        draw_circle(ann, pod["cx"], pod["cy"], pod["radius"], (255, 170, 60))
+        ann[pod["cy"], pod["cx"] - 3:pod["cx"] + 4] = (255, 170, 60)
+        ann[pod["cy"] - 3:pod["cy"] + 4, pod["cx"]] = (255, 170, 60)
+        ann[pod["label_y"], pod["cx"] - 14:pod["cx"] + 15] = (255, 230, 120)
+    ry = layout["roof_y"]
+    ann[ry, layout["roof_left"]:layout["roof_right"]] = (255, 60, 60)
+    ann[ry - 5:ry + 6, layout["roof_left"]] = (255, 60, 60)
+    ann[ry - 5:ry + 6, layout["roof_right"] - 1] = (255, 60, 60)
+    for u0, u1, v0, v1 in CHANNELS.values():
+        draw_rect(ann, u0, v0, u1 - u0, v1 - v0, (230, 80, 230))
+    for x, y in ((0, 0), (HULL_W - CORNER, 0), (0, HULL_H - CORNER), (HULL_W - CORNER, HULL_H - CORNER)):
+        draw_rect(ann, x, y, CORNER, CORNER, (240, 220, 60))
 
 
 def build_preview(path, hull, layout, trophies):
-    pad = 24
-    W = pad * 3 + HULL_W * 2
-    tro_h = TROPHY_PX * 2 + pad * 3 + TROPHY_PX
-    H = pad * 2 + HULL_H + tro_h
+    pad, top = 24, 64          # headroom above the canvas: Rocky stands on the roof, above the hull
+    pw, ph = HULL_W + 2 * pad, HULL_H + top + pad
+    W, H = pw * 2 + pad, ph * 2 + pad
     canvas = np.zeros((H, W, 3), np.uint8)
     canvas[:] = (12, 14, 20)
+    rocky = rocky_prop()
+    for row, light in ((0, False), (1, True)):
+        desk = desktop_background(pw, ph, light=light)
+        if hull is not None:
+            place_scene(desk, hull, layout, trophies, rocky, pad, top)
+        canvas[row * (ph + pad):row * (ph + pad) + ph, 0:pw] = desk
     if hull is not None:
-        desk = desktop_background(HULL_W + 2 * pad, HULL_H + 2 * pad)
-        composite_over(desk, hull, pad, pad)
-        canvas[0:HULL_H + 2 * pad, 0:HULL_W + 2 * pad] = desk
         ann = checker(HULL_W, HULL_H)
         composite_over(ann, hull, 0, 0)
-        if layout:
-            bx, by, bw, bh = layout["bay_rect"]
-            draw_rect(ann, bx, by, bw, bh, (61, 220, 180))
-            tx, ty, tw, th = layout["title_bar_rect"]
-            draw_rect(ann, tx, ty, tw, th, (240, 170, 70))
-            ry = layout["roof_y"]
-            ann[ry, layout["roof_left"]:layout["roof_right"]] = (255, 60, 60)
-            ann[ry - 4:ry + 5, layout["roof_left"]] = (255, 60, 60)
-            ann[ry - 4:ry + 5, layout["roof_right"] - 1] = (255, 60, 60)
-        x0 = pad * 2 + HULL_W
-        canvas[pad:pad + HULL_H, x0:x0 + HULL_W] = ann
-    y0 = HULL_H + pad * 2 + 8
-    if trophies:
-        bay = np.array([18, 16, 17], np.uint8)
-        strip_w = len(TROPHIES) * (TROPHY_PX * 2 + pad) + pad
-        canvas[y0:y0 + tro_h - 8, pad:pad + strip_w] = bay
-        for i, name in enumerate(TROPHIES):
-            img = trophies.get(name)
-            if img is None:
-                continue
-            big = img.repeat(2, axis=0).repeat(2, axis=1)
-            xx = pad * 2 + i * (TROPHY_PX * 2 + pad)
-            composite_over(canvas, big, xx, y0 + pad // 2)
-            composite_over(canvas, img, xx + TROPHY_PX // 2, y0 + pad + TROPHY_PX * 2)
-        # same row again over the fake desktop
-        dx = pad * 2 + strip_w
-        desk = desktop_background(W - dx - pad, tro_h - 8)
-        for i, name in enumerate(TROPHIES):
-            img = trophies.get(name)
-            if img is None:
-                continue
-            col, row = i % 3, i // 3
-            xx, yy = 12 + col * (TROPHY_PX + 16), 12 + row * (TROPHY_PX + 16)
-            if xx + TROPHY_PX <= desk.shape[1] and yy + TROPHY_PX <= desk.shape[0]:
-                composite_over(desk, img, xx, yy)
-        canvas[y0:y0 + tro_h - 8, dx:dx + desk.shape[1]] = desk
+        if layout and "trophy_pods" in layout:
+            for name, pod in zip(TROPHIES, layout["trophy_pods"]):
+                if trophies.get(name) is not None:
+                    paste(ann, trophies[name], pod["cx"] - TROPHY_PX // 2, pod["cy"] - TROPHY_PX // 2)
+            annotate(ann, layout)
+        canvas[top:top + HULL_H, pw + pad:pw + pad + HULL_W] = ann
+        # alpha view: black = alpha 0 (click-through desktop), white = opaque, orange = AA edge
+        a = hull[..., 3]
+        av = np.zeros((HULL_H, HULL_W, 3), np.uint8)
+        av[a == 255] = (235, 235, 235)
+        av[(a > 0) & (a < 255)] = (230, 140, 40)
+        y1 = ph + pad + top
+        canvas[y1:y1 + HULL_H, pw + pad:pw + pad + HULL_W] = av
     with open(path, "wb") as fh:
         fh.write(png_bytes_rgba(canvas))
 
 
-def enclosed_transparency(alpha):
-    """Fully transparent pixels NOT reachable from the image border: true see-through holes."""
-    clear = alpha == 0
-    reach = np.zeros_like(clear)
-    reach[0], reach[-1], reach[:, 0], reach[:, -1] = clear[0], clear[-1], clear[:, 0], clear[:, -1]
-    while True:
-        grow = reach.copy()
-        grow[1:] |= reach[:-1]
-        grow[:-1] |= reach[1:]
-        grow[:, 1:] |= reach[:, :-1]
-        grow[:, :-1] |= reach[:, 1:]
-        grow &= clear
-        if (grow == reach).all():
-            return clear & ~reach
-        reach = grow
+def largest_opaque_rect(alpha):
+    """Area and box of the largest axis-aligned all-opaque rectangle (histogram method)."""
+    h, w = alpha.shape
+    heights = np.zeros(w, np.int32)
+    best = (0, None)
+    for y in range(h):
+        heights = np.where(alpha[y] == 255, heights + 1, 0)
+        stack = []
+        hs = heights.tolist() + [0]
+        for x, hx in enumerate(hs):
+            start = x
+            while stack and stack[-1][1] >= hx:
+                sx, sh = stack.pop()
+                area = sh * (x - sx)
+                if area > best[0]:
+                    best = (area, [sx, y - sh + 1, x - sx, sh])
+                start = sx
+            stack.append((start, hx))
+    return best
 
 
-def hull_checks(img, layout):
+def hull_checks(img, layout, png_bytes):
     a = img[..., 3]
+    rgb = img[..., :3].astype(np.float32)
+    luma = rgb @ np.array(LUMA, np.float32)
     total = a.size
     stats = {
         "transparent_ratio": round(float((a == 0).sum()) / total, 4),
         "opaque_ratio": round(float((a == 255).sum()) / total, 4),
         "edge_ratio": round(float(((a > 0) & (a < 255)).sum()) / total, 4),
+        "png_kb": round(png_bytes / 1024.0, 1),
     }
     ys, xs = np.nonzero(a)
     stats["alpha_bbox"] = [int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1]
-    # click-through gaps inside the filament wings
-    for name, (x0, x1, y0, y1) in {"left_wing": (0, 58, 50, 420), "right_wing": (716, 760, 60, 410)}.items():
-        sub = a[y0:y1, x0:x1]
-        stats[name + "_transparent_ratio"] = round(float((sub == 0).sum()) / sub.size, 4)
-    holes = enclosed_transparency(a)
-    stats["enclosed_hole_px"] = int(holes.sum())
-    colon = holes[int(LEDGE[3][1]):int(FLANGE[0][1]), SLAT_U[0]:SLAT_U[-1]]
-    stats["colonnade_hole_px"] = int(colon.sum())
-    bx, by, bw, bh = layout["bay_rect"]
-    bay = img[by:by + bh, bx:bx + bw].astype(np.float32)
-    lum = bay[..., :3] @ np.array([0.2126, 0.7152, 0.0722], np.float32)
-    stats["bay_all_opaque"] = bool((bay[..., 3] == 255).all())
-    stats["bay_mean_rgb"] = [round(float(c), 1) for c in bay[..., :3].reshape(-1, 3).mean(0)]
-    stats["bay_luma_std"] = round(float(lum.std()), 2)
-    stats["bay_luma_max"] = round(float(lum.max()), 1)
-    stats["bay_luma_min"] = round(float(lum.min()), 1)
-    rl, rr, rb = layout["roof_left"], layout["roof_right"], int(math.floor(layout["roof_back_y"]))
-    above = a[: max(0, rb - 1), rl:rr]
-    stats["air_above_roof_clear"] = bool((above == 0).all())
-    stats["air_above_roof_opaque_px"] = int((above > 0).sum())
-    return stats
+    gates = {"transparent_ratio>=0.50": stats["transparent_ratio"] >= 0.50,
+             "png<180KB": png_bytes < HULL_MAX_KB * 1024}
+    for name, (x, y) in {"top_left": (0, 0), "top_right": (HULL_W - CORNER, 0), "bottom_left": (0, HULL_H - CORNER),
+                         "bottom_right": (HULL_W - CORNER, HULL_H - CORNER)}.items():
+        r = float((a[y:y + CORNER, x:x + CORNER] == 0).mean())
+        stats[f"corner_{name}_transparent"] = round(r, 4)
+        gates[f"corner_{name}>=0.75"] = r >= 0.75
+    for name, (u0, u1, v0, v1) in CHANNELS.items():
+        r = float((a[v0:v1, u0:u1] == 0).mean())
+        stats[f"{name}_transparent"] = round(r, 4)
+        stats[f"{name}_box"] = [u0, v0, u1 - u0, v1 - v0]
+        gates[f"{name}>=0.70"] = r >= 0.70
+    yy, xx = np.mgrid[0:HULL_H, 0:HULL_W]
+    stats["pods"] = []
+    for pod in layout["trophy_pods"]:
+        disk = np.hypot(xx - pod["cx"], yy - pod["cy"]) <= pod["radius"]
+        opaque = bool((a[disk] == 255).all())
+        mean = float(luma[disk].mean())
+        stats["pods"].append({"id": pod["id"], "opaque": opaque, "mean_luma": round(mean, 1),
+                              "max_luma": round(float(luma[disk].max()), 1)})
+        gates[f"pod_{pod['id']}_opaque_dark"] = opaque and mean < 45.0
+    hx, hy, hw, hh = layout["hub_rect"]
+    hub_a, hub_l = a[hy:hy + hh, hx:hx + hw], luma[hy:hy + hh, hx:hx + hw]
+    stats["hub_all_opaque"] = bool((hub_a == 255).all())
+    stats["hub_mean_rgb"] = [round(float(c), 1) for c in rgb[hy:hy + hh, hx:hx + hw].reshape(-1, 3).mean(0)]
+    stats["hub_mean_luma"] = round(float(hub_l.mean()), 2)
+    stats["hub_luma_std"] = round(float(hub_l.std()), 2)
+    stats["hub_luma_max"] = round(float(hub_l.max()), 1)
+    gates["hub_opaque_dark"] = stats["hub_all_opaque"] and stats["hub_mean_luma"] < 40.0
+    ca = layout["controls_anchor"]
+    for k in ("minimize", "close"):
+        disk = np.hypot(xx - ca[k + "_cx"], yy - ca[k + "_cy"]) <= ca["button_radius"]
+        ok = bool((a[disk] == 255).all()) and float(luma[disk].mean()) < 45.0
+        stats[f"button_{k}_mean_luma"] = round(float(luma[disk].mean()), 1)
+        gates[f"button_{k}_opaque_dark"] = ok
+    bw, bh = ca["action_bar_w"], ca["action_bar_h"]
+    bx, by = ca["action_bar_cx"] - bw // 2, ca["action_bar_y"] - bh // 2
+    gates["action_bar_inside_hub"] = hx <= bx and bx + bw <= hx + hw and hy <= by and by + bh <= hy + hh
+    rl, rr, ry = layout["roof_left"], layout["roof_right"], layout["roof_y"]
+    stats["roof_row_opaque"] = round(float((a[ry, rl:rr] == 255).mean()), 4)
+    gates["roof_solid"] = stats["roof_row_opaque"] == 1.0
+    area, box = largest_opaque_rect(a)
+    stats["largest_opaque_rect"] = box
+    stats["largest_opaque_rect_ratio"] = round(area / total, 4)
+    gates["no_big_box(<=12%)"] = area / total <= 0.12
+    return stats, gates
 
 
 def write_hull_png(path, img, budget_kb, truecolor):
@@ -1912,10 +2341,11 @@ def write_hull_png(path, img, budget_kb, truecolor):
         idx, pal = quantize_rgba(img)
         q_bytes = png_bytes_indexed(idx, pal)
         recon = pal[idx]
-        # error of the composite over mid grey (what a viewer would see)
-        def comp(x):
+
+        def comp(x):     # error of the composite over mid grey (what a viewer would see)
             al = x[..., 3:4].astype(np.float32) / 255.0
             return x[..., :3].astype(np.float32) * al + 96.0 * (1 - al)
+
         mse = float(((comp(recon) - comp(img)) ** 2).mean())
         psnr = 99.0 if mse == 0 else 10 * math.log10(255.0 ** 2 / mse)
         same_alpha0 = bool(((recon[..., 3] == 0) == (img[..., 3] == 0)).all())
@@ -1945,41 +2375,45 @@ def main():
     sc.render.engine = "CYCLES"
     dev = setup_device(sc, args.device)
     print(f"Cycles device: {dev}")
-    rng = random.Random(4207)
-    report = {}
+    report, gates = {}, {}
     hull = layout = None
     trophies = {}
     layout_path = os.path.join(out_dir, "blip_a_layout.json")
+    hull_path = os.path.join(out_dir, "blip_a_hull.png")
     if args.only in ("all", "hull"):
-        hull, layout = render_hull(args, sc, tmp, rng)
-        hull_path = os.path.join(out_dir, "blip_a_hull.png")
+        hull, layout = render_hull(args, sc, tmp)
         report["hull_png"] = write_hull_png(hull_path, hull, args.hull_budget_kb, args.truecolor)
         report["hull_png"]["path"] = os.path.relpath(hull_path, REPO)
         # re-read what was written so every check runs on the shipped bytes
         hull = load_png_rgba(hull_path)
-        stats = hull_checks(hull, layout)
+        stats, gates = hull_checks(hull, layout, report["hull_png"]["bytes"])
         layout.update({
             "png": "blip_a_hull.png",
             "alpha": "straight (un-premultiplied); premultiply before UpdateLayeredWindow",
             "camera": {"projection": "orthographic", "pitch_deg": math.degrees(PITCH), "px_per_unit": 1.0 / PIX},
+            "pod_shape": {"hexagon": "flat-top", "alcove_circumradius": POD_R_IN, "collar_circumradius": POD_R_OUT},
             "trophy_size": TROPHY_PX,
             "trophies": [f"trophies/{n}.png" for n in TROPHIES],
-            "bay_mean_rgb": stats["bay_mean_rgb"],
+            "hub_mean_rgb": stats["hub_mean_rgb"],
             "transparent_ratio": stats["transparent_ratio"],
+            "corner_transparency": {k[len("corner_"):-len("_transparent")]: v for k, v in stats.items()
+                                    if k.startswith("corner_")},
+            "channels": {k: {"box": stats[k + "_box"], "transparent": stats[k + "_transparent"]} for k in CHANNELS},
         })
         with open(layout_path, "w") as fh:
             json.dump(layout, fh, indent=2)
             fh.write("\n")
         report["layout"] = {k: layout[k] for k in ("width", "height", "roof_y", "roof_left", "roof_right",
-                                                   "bay_rect", "title_bar_rect")}
+                                                   "hub_rect", "controls_anchor")}
+        report["layout"]["trophy_pods"] = [{k: p[k] for k in ("id", "cx", "cy", "radius", "label_y")}
+                                           for p in layout["trophy_pods"]]
         report["hull_checks"] = stats
     elif os.path.exists(layout_path):
         with open(layout_path) as fh:
             layout = json.load(fh)
-        hp = os.path.join(out_dir, "blip_a_hull.png")
-        hull = load_png_rgba(hp) if os.path.exists(hp) else None
+        hull = load_png_rgba(hull_path) if os.path.exists(hull_path) else None
     if args.only in ("all", "trophies"):
-        trophies = render_trophies(args, sc, tmp, rng)
+        trophies = render_trophies(args, sc, tmp, random.Random(4207))
         report["trophies"] = {}
         for name, img in trophies.items():
             p = os.path.join(tro_dir, f"{name}.png")
@@ -1996,7 +2430,15 @@ def main():
         build_preview(args.preview, hull, layout, trophies)
         report["preview"] = args.preview
     shutil.rmtree(tmp, ignore_errors=True)
+    report["gates"] = gates
     print("BLIP_A_REPORT " + json.dumps(report, indent=2))
+    failed = [k for k, ok in gates.items() if not ok]
+    if failed:
+        print("BLIP_A_GATES FAILED: " + ", ".join(failed))
+        if not args.no_gates:
+            raise SystemExit(1)
+    elif gates:
+        print(f"BLIP_A_GATES PASSED ({len(gates)})")
 
 
 if __name__ == "__main__":
