@@ -1,64 +1,265 @@
 {
-  "width": 760,
-  "height": 480,
-  "roof_y": 27,
-  "roof_left": 150,
-  "roof_right": 627,
-  "roof_front_y": 30.0,
-  "roof_back_y": 23.04,
-  "bay_rect": [
-    167,
-    117,
-    442,
-    311
+  "width": 820,
+  "height": 520,
+  "roof_y": 61,
+  "roof_left": 266,
+  "roof_right": 594,
+  "roof_front_y": 64.0,
+  "roof_back_y": 58.99,
+  "trophy_pods": [
+    {
+      "id": "astrophage_vial",
+      "cx": 320,
+      "cy": 132,
+      "radius": 30,
+      "label_y": 167,
+      "hex": [
+        [
+          356.0,
+          132.0
+        ],
+        [
+          338.0,
+          163.2
+        ],
+        [
+          302.0,
+          163.2
+        ],
+        [
+          284.0,
+          132.0
+        ],
+        [
+          302.0,
+          100.8
+        ],
+        [
+          338.0,
+          100.8
+        ]
+      ]
+    },
+    {
+      "id": "xenonite_prism",
+      "cx": 430,
+      "cy": 124,
+      "radius": 30,
+      "label_y": 159,
+      "hex": [
+        [
+          466.0,
+          124.0
+        ],
+        [
+          448.0,
+          155.2
+        ],
+        [
+          412.0,
+          155.2
+        ],
+        [
+          394.0,
+          124.0
+        ],
+        [
+          412.0,
+          92.8
+        ],
+        [
+          448.0,
+          92.8
+        ]
+      ]
+    },
+    {
+      "id": "tape_measure",
+      "cx": 540,
+      "cy": 138,
+      "radius": 30,
+      "label_y": 173,
+      "hex": [
+        [
+          576.0,
+          138.0
+        ],
+        [
+          558.0,
+          169.2
+        ],
+        [
+          522.0,
+          169.2
+        ],
+        [
+          504.0,
+          138.0
+        ],
+        [
+          522.0,
+          106.8
+        ],
+        [
+          558.0,
+          106.8
+        ]
+      ]
+    },
+    {
+      "id": "hail_mary_model",
+      "cx": 322,
+      "cy": 370,
+      "radius": 30,
+      "label_y": 405,
+      "hex": [
+        [
+          358.0,
+          370.0
+        ],
+        [
+          340.0,
+          401.2
+        ],
+        [
+          304.0,
+          401.2
+        ],
+        [
+          286.0,
+          370.0
+        ],
+        [
+          304.0,
+          338.8
+        ],
+        [
+          340.0,
+          338.8
+        ]
+      ]
+    },
+    {
+      "id": "friendship_badge",
+      "cx": 430,
+      "cy": 382,
+      "radius": 30,
+      "label_y": 417,
+      "hex": [
+        [
+          466.0,
+          382.0
+        ],
+        [
+          448.0,
+          413.2
+        ],
+        [
+          412.0,
+          413.2
+        ],
+        [
+          394.0,
+          382.0
+        ],
+        [
+          412.0,
+          350.8
+        ],
+        [
+          448.0,
+          350.8
+        ]
+      ]
+    },
+    {
+      "id": "eridian_star_chart",
+      "cx": 538,
+      "cy": 364,
+      "radius": 30,
+      "label_y": 399,
+      "hex": [
+        [
+          574.0,
+          364.0
+        ],
+        [
+          556.0,
+          395.2
+        ],
+        [
+          520.0,
+          395.2
+        ],
+        [
+          502.0,
+          364.0
+        ],
+        [
+          520.0,
+          332.8
+        ],
+        [
+          556.0,
+          332.8
+        ]
+      ]
+    }
   ],
-  "bay_outline": [
+  "hub_rect": [
+    285,
+    198,
+    290,
+    104
+  ],
+  "hub_outline": [
     [
-      173.0,
-      106.0
+      276.7,
+      189.0
     ],
     [
-      603.0,
-      106.0
+      583.3,
+      189.0
     ],
     [
-      619.0,
-      122.0
+      616.9,
+      250.5
     ],
     [
-      619.0,
-      424.0
+      583.3,
+      312.0
     ],
     [
-      603.0,
-      438.6
+      276.7,
+      312.0
     ],
     [
-      173.0,
-      438.6
-    ],
-    [
-      157.0,
-      424.0
-    ],
-    [
-      157.0,
-      122.0
+      243.1,
+      250.5
     ]
   ],
-  "bay_chamfer_px": 16,
-  "title_bar_rect": [
-    182,
-    70,
-    412,
-    25
-  ],
+  "controls_anchor": {
+    "minimize_cx": 604,
+    "minimize_cy": 95,
+    "close_cx": 630,
+    "close_cy": 95,
+    "button_radius": 7,
+    "action_bar_y": 289,
+    "action_bar_cx": 430,
+    "action_bar_w": 278,
+    "action_bar_h": 18
+  },
   "png": "blip_a_hull.png",
   "alpha": "straight (un-premultiplied); premultiply before UpdateLayeredWindow",
   "camera": {
     "projection": "orthographic",
     "pitch_deg": 8.0,
     "px_per_unit": 100.0
+  },
+  "pod_shape": {
+    "hexagon": "flat-top",
+    "alcove_circumradius": 36.0,
+    "collar_circumradius": 44.0
   },
   "trophy_size": 64,
   "trophies": [
@@ -69,10 +270,36 @@
     "trophies/friendship_badge.png",
     "trophies/eridian_star_chart.png"
   ],
-  "bay_mean_rgb": [
-    15.0,
-    15.0,
-    18.0
+  "hub_mean_rgb": [
+    14.6,
+    15.4,
+    18.1
   ],
-  "transparent_ratio": 0.1956
+  "transparent_ratio": 0.524,
+  "corner_transparency": {
+    "top_left": 0.9401,
+    "top_right": 0.9251,
+    "bottom_left": 0.9199,
+    "bottom_right": 0.8917
+  },
+  "channels": {
+    "left_channel": {
+      "box": [
+        0,
+        200,
+        226,
+        118
+      ],
+      "transparent": 1.0
+    },
+    "right_channel": {
+      "box": [
+        650,
+        200,
+        170,
+        118
+      ],
+      "transparent": 0.9958
+    }
+  }
 }
