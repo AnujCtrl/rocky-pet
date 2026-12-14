@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.6.0.schema.json
+#
+# winget manifest for the per-user Inno Setup installer (installer/RockyPet.iss).
+# The release workflow fills in PackageVersion, InstallerUrl and InstallerSha256 for
+# each tag and attaches the result to the GitHub Release, so a release can be tried with
+#   winget install --manifest AnujCtrl.RockyPet.yaml
+# and the filled file is the starting point for a winget-pkgs submission (which wants the
+# multi-file layout: version, defaultLocale and installer manifests).
+
+PackageIdentifier: AnujCtrl.RockyPet
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: AnujCtrl
+PublisherUrl: https://github.com/AnujCtrl
+PublisherSupportUrl: https://github.com/AnujCtrl/rocky-pet/issues
+PackageName: Rocky Pet
+PackageUrl: https://github.com/AnujCtrl/rocky-pet
+License: Proprietary
+ShortDescription: Rocky from Project Hail Mary as a tiny native Windows desktop pet.
+Description: >-
+  A pixel-art Rocky who walks along your taskbar, chats in speech bubbles, plays sounds,
+  keeps you company through Pomodoro focus sessions and steps aside while you are in a
+  full-screen app. A single small executable with no runtime to install.
+Moniker: rocky-pet
+Tags:
+  - desktop-pet
+  - companion
+  - pomodoro
+  - pixel-art
+ReleaseNotesUrl: https://github.com/AnujCtrl/rocky-pet/releases
+MinimumOSVersion: 10.0.15063.0
+InstallerType: inno
+Scope: user
+InstallModes:
+  - interactive
+  - silent
+  - silentWithProgress
+UpgradeBehavior: install
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/AnujCtrl/rocky-pet/releases/download/v0.1.0/RockyPet-Setup.exe
+    InstallerSha256: 0000000000000000000000000000000000000000000000000000000000000000
+ManifestType: singleton
+ManifestVersion: 1.6.0

@@ -1,0 +1,766 @@
+//! `App`: the Win32 shell around `rocky_core::Pet`.
+//!
+//! One UI thread. Every window procedure calls [`route`], which borrows the thread-local
+//! `App` and turns the message into `Input`s; `App::feed` hands each to `Pet::handle` and
+//! applies the returned `Output`s in order. Re-entrancy rules:
+//!
+//! * A message that arrives while the `App` is already borrowed (Win32 sends some
+//!   synchronously from inside `ShowWindow`, `DestroyWindow`, `SetWindowTextW`, ...) gets
+//!   default handling; display changes and app messages are re-posted instead of lost.
+//! * Modal loops (`TrackPopupMenuEx`) run with no borrow held ([`Reply::Menu`]), so the
+//!   tick timer keeps Rocky moving while a menu is open.
+
+use std::cell::{Cell, RefCell};
+use std::ptr::null_mut;
+use std::time::{Instant, SystemTime};
+
+use rocky_core::anim::{head_anchor, sprite_rect};
+use rocky_core::gfx::{BubbleImage, render_bubble, render_prop, render_rocky};
+use rocky_core::{
+    AnimClock, AnimKey, Canvas, Frame, IVec2, Input, Monitor, Output, PanelModel, Pet, Prop,
+    Settings, Sprites,
+};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::UI::Controls::{
+    ICC_BAR_CLASSES, ICC_HOTKEY_CLASS, ICC_STANDARD_CLASSES, ICC_UPDOWN_CLASS,
+    INITCOMMONCONTROLSEX, InitCommonControlsEx,
+};
+use windows_sys::Win32::UI::Shell::{NIN_SELECT, NINF_KEY};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, IsDialogMessageW, KillTimer,
+    MA_NOACTIVATE, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage, SPI_SETWORKAREA,
+    SetTimer, TranslateMessage, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_MOUSEACTIVATE, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER,
+};
+
+use super::audio_out::{AudioCmd, AudioOut};
+use super::hotkey::{self, Hotkeys};
+use super::input::PanelWin;
+use super::settings_dlg::SettingsDlg;
+use super::single_instance::{self, Instance};
+use super::tray::{self, Tray};
+use super::util::{debug_log, loword, wparam_point};
+use super::windows::{
+    self as wins, Kind, Overlay, WM_APP_REFRESH_MONITORS, WM_APP_SHOW, WM_APP_TRAY,
+};
+use super::{fullscreen, monitors, panic, paths};
+use crate::cli::Opts;
+use crate::gesture::Gesture;
+use crate::menu_model::{self, TrayState};
+use crate::persist::{self, DataPaths, Store};
+use crate::screen::{FALLBACK_MONITOR, monitor_at, scale_at};
+use crate::timing::{
+    DEFAULT_TICK_HZ, POLL_MS, TOPMOST_EVERY_POLLS, TickClock, interval_ms, seed, unix_ms,
+};
+
+/// `SetTimer` ids on the controller.
+pub const TIMER_TICK: usize = 1;
+pub const TIMER_POLL: usize = 2;
+
+/// `NIN_KEYSELECT` (Enter / Space on the focused tray icon), missing from windows-sys.
+const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
+
+/// Retry adding the tray icon this often (in polls) while Explorer is not there.
+const TRAY_RETRY_POLLS: u32 = 10;
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    /// The settings window, for `IsDialogMessageW` in the loop (read without borrowing APP).
+    pub(super) static DIALOG: Cell<HWND> = const { Cell::new(null_mut()) };
+}
+
+/// Why `with_app` could not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoApp {
+    /// Already borrowed further up the stack (a nested, synchronously sent message).
+    Busy,
+    /// Not created yet, or already torn down.
+    Absent,
+}
+
+/// Run `f` on the thread's `App`.
+pub fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Result<R, NoApp> {
+    APP.with(|cell| {
+        let mut guard = cell.try_borrow_mut().map_err(|_| NoApp::Busy)?;
+        let app = guard.as_mut().ok_or(NoApp::Absent)?;
+        Ok(f(app))
+    })
+}
+
+/// What a message handler wants done with the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reply {
+    Ret(LRESULT),
+    Default,
+    /// Show the shared menu at this screen point (after the `App` borrow is released).
+    Menu(IVec2),
+}
+
+/// Rocky's own window.
+pub struct RockyWin {
+    pub win: Overlay,
+    canvas: Canvas,
+    clock: AnimClock,
+    /// Last frame drawn (by address) and its scale, to skip identical repaints.
+    last: Option<(*const Frame, u32)>,
+    pub foot: IVec2,
+    pub scale: u32,
+    pub gesture: Gesture,
+}
+
+/// Counters for the selftest's session probe and diagnostics.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub ticks: u64,
+    /// `UpdateLayeredWindow` repaints of Rocky that succeeded / failed.
+    pub presents: u64,
+    pub present_failures: u64,
+}
+
+/// The speech bubble.
+pub struct BubbleWin {
+    pub win: Overlay,
+    image: Option<(String, u32, BubbleImage)>,
+    anchor: IVec2,
+    /// Offset of the tail tip from Rocky's head, so the bubble follows him.
+    follow: Option<IVec2>,
+}
+
+pub struct App {
+    pub ctl: HWND,
+    pub pet: Pet,
+    pub sprites: Sprites,
+    /// The shell's copy of the settings (scale override, menu checks, settings window).
+    pub settings: Settings,
+    pub monitors: Vec<Monitor>,
+    pub rocky: RockyWin,
+    pub bubble: BubbleWin,
+    pub panel: PanelWin,
+    pub prop: Overlay,
+    pub tray: Tray,
+    pub tray_state: TrayState,
+    pub hotkeys: Hotkeys,
+    pub audio: AudioOut,
+    pub store: Store,
+    pub settings_dlg: Option<SettingsDlg>,
+    clock: TickClock,
+    tick_hz: u32,
+    fullscreen: bool,
+    out: Vec<Output>,
+    exiting: bool,
+    taskbar_created: u32,
+    epoch: Instant,
+    polls: u32,
+    pub stats: Stats,
+}
+
+/// `InitCommonControlsEx` for the settings window's controls (comctl32 v6 via manifest).
+pub fn init_common_controls() -> bool {
+    let icc = INITCOMMONCONTROLSEX {
+        dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+        dwICC: ICC_STANDARD_CLASSES | ICC_HOTKEY_CLASS | ICC_BAR_CLASSES | ICC_UPDOWN_CLASS,
+    };
+    // SAFETY: a properly sized struct.
+    unsafe { InitCommonControlsEx(&icc) != 0 }
+}
+
+impl App {
+    /// Create every window and subsystem (nothing is shown until the first tick).
+    pub fn create(paths: DataPaths) -> Result<Self, String> {
+        let loaded = persist::load(&paths);
+        if !wins::register_classes(tray::load_app_icon(0)) {
+            return Err(format!(
+                "RegisterClassExW failed ({})",
+                super::util::last_error()
+            ));
+        }
+        let ctl = wins::create_controller();
+        if ctl.is_null() {
+            return Err(format!(
+                "CreateWindowExW(controller) failed ({})",
+                super::util::last_error()
+            ));
+        }
+        let mut tray = Tray::new(ctl);
+        tray.add();
+        let settings = loaded.settings.clone();
+        let pet = Pet::new(
+            loaded.settings,
+            loaded.state,
+            seed(SystemTime::now(), std::process::id()),
+        );
+        Ok(Self {
+            ctl,
+            pet,
+            sprites: Sprites::load(),
+            settings,
+            monitors: Vec::new(),
+            rocky: RockyWin {
+                win: Overlay::new(Kind::Rocky, ctl),
+                canvas: Canvas::default(),
+                clock: AnimClock::new(),
+                last: None,
+                foot: IVec2::ZERO,
+                scale: 2,
+                gesture: Gesture::new(),
+            },
+            bubble: BubbleWin {
+                win: Overlay::new(Kind::Bubble, ctl),
+                image: None,
+                anchor: IVec2::ZERO,
+                follow: None,
+            },
+            panel: PanelWin::new(ctl),
+            prop: Overlay::new(Kind::Prop, ctl),
+            tray,
+            tray_state: TrayState::default(),
+            hotkeys: Hotkeys::default(),
+            audio: AudioOut::start(),
+            store: Store::new(paths),
+            settings_dlg: None,
+            clock: TickClock::new(),
+            tick_hz: DEFAULT_TICK_HZ,
+            fullscreen: false,
+            out: Vec::with_capacity(16),
+            exiting: false,
+            taskbar_created: tray::taskbar_created_message(),
+            epoch: Instant::now(),
+            polls: 0,
+            stats: Stats::default(),
+        })
+    }
+
+    /// Send the monitors and the fullscreen state, then start the timers.
+    pub fn start(&mut self) {
+        self.refresh_monitors(true);
+        let probe = fullscreen::probe(&self.own_windows());
+        if probe.fullscreen() {
+            self.fullscreen = true;
+            self.feed(Input::FullscreenChanged(true));
+        }
+        // SAFETY: timers on our controller window.
+        unsafe {
+            SetTimer(self.ctl, TIMER_TICK, interval_ms(self.tick_hz), None);
+            SetTimer(self.ctl, TIMER_POLL, POLL_MS, None);
+        }
+    }
+
+    /// Milliseconds since start, for `AnimClock`.
+    fn mono_ms(&self) -> u64 {
+        self.epoch.elapsed().as_millis() as u64
+    }
+
+    pub fn is_exiting(&self) -> bool {
+        self.exiting
+    }
+
+    /// Every RockyPet window (never counted as "a fullscreen app").
+    pub fn own_windows(&self) -> Vec<HWND> {
+        let mut v = vec![
+            self.ctl,
+            self.rocky.win.hwnd,
+            self.bubble.win.hwnd,
+            self.panel.win.hwnd,
+            self.panel.ghost.hwnd,
+            self.prop.hwnd,
+        ];
+        if let Some(d) = &self.settings_dlg {
+            v.push(d.hwnd);
+        }
+        v
+    }
+
+    /// Give `input` to the pet and apply everything it answers, in order.
+    pub fn feed(&mut self, input: Input) {
+        if self.exiting {
+            return;
+        }
+        let mut out = std::mem::take(&mut self.out);
+        self.pet.handle(input, &mut out);
+        for o in out.drain(..) {
+            self.apply(o);
+            if self.exiting {
+                break;
+            }
+        }
+        out.clear();
+        self.out = out;
+    }
+
+    /// Apply one core output.
+    pub fn apply(&mut self, o: Output) {
+        match o {
+            Output::MoveAndRender { pos, anim, visible } => {
+                self.move_and_render(pos, anim, visible)
+            }
+            Output::ShowBubble { text, anchor } => self.show_bubble(text, anchor),
+            Output::HideBubble => {
+                self.bubble.win.hide();
+                self.bubble.follow = None;
+            }
+            Output::ShowPanel(model) => self.show_panel(model),
+            Output::HidePanel => self.hide_panel(),
+            Output::ShowProp(prop) => self.show_prop(prop),
+            Output::HideProp => self.prop.hide(),
+            Output::PlaySound { sound, gain } => self.audio.send(AudioCmd::Play(sound, gain)),
+            Output::SetMasterVolume(v) => self.audio.send(AudioCmd::SetMaster(v)),
+            Output::UpdateTray { .. } => {
+                if let Some(state) = TrayState::from_output(&o) {
+                    self.tray.set_tip(&menu_model::tooltip(&state));
+                    self.tray_state = state;
+                }
+            }
+            Output::Notify { title, body } => {
+                if !self.tray.balloon(&title, &body) {
+                    debug_log(&format!("notify (no tray): {title}: {body}"));
+                }
+            }
+            Output::ApplyHotkey(seq) => {
+                if let Err(why) = self.hotkeys.apply(self.ctl, &seq) {
+                    debug_log(&format!("hotkey {seq}: {why}"));
+                    self.tray.balloon("Rocky's hotkey is not available", &why);
+                }
+            }
+            Output::ApplyAutostart(on) => {
+                if let Err(why) = super::autostart::set(on) {
+                    debug_log(&format!("autostart {on}: {why}"));
+                }
+            }
+            Output::SaveSettings(s) => {
+                self.settings = s.clone();
+                self.store.queue_settings(s, Instant::now());
+            }
+            Output::SaveState(s) => self.store.queue_state(s, Instant::now()),
+            Output::OpenSettingsDialog => self.open_settings(),
+            Output::SetTimerHz(hz) => {
+                if hz != self.tick_hz {
+                    self.tick_hz = hz;
+                    // SAFETY: re-arming an existing timer id replaces its period.
+                    unsafe { SetTimer(self.ctl, TIMER_TICK, interval_ms(hz), None) };
+                }
+            }
+            Output::Exit => self.shutdown(),
+        }
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Rocky, bubble, props
+    // ----------------------------------------------------------------------------------
+
+    fn move_and_render(&mut self, pos: IVec2, anim: AnimKey, visible: bool) {
+        if !visible {
+            if self.rocky.gesture.is_active() {
+                self.cancel_rocky_gesture();
+            }
+            self.rocky.win.hide();
+            return;
+        }
+        let scale = scale_at(&self.monitors, pos, self.settings.scale_override);
+        let now = self.mono_ms();
+        let step = self.rocky.clock.tick(anim, now);
+        let frame = self.sprites.frame(anim, step);
+        let key = (frame as *const Frame, scale);
+        let top_left = sprite_rect(pos, scale).top_left();
+        if self.rocky.last != Some(key) || !self.rocky.win.visible {
+            render_rocky(frame, scale, &mut self.rocky.canvas);
+            let ok = self.rocky.win.present(&self.rocky.canvas, top_left);
+            if ok {
+                self.stats.presents += 1;
+            } else {
+                self.stats.present_failures += 1;
+            }
+            self.rocky.last = ok.then_some(key);
+        } else {
+            self.rocky.win.move_to(top_left);
+        }
+        self.rocky.foot = pos;
+        self.rocky.scale = scale;
+        self.follow_bubble();
+    }
+
+    fn show_bubble(&mut self, text: String, anchor: IVec2) {
+        let scale = scale_at(&self.monitors, anchor, self.settings.scale_override);
+        let cached = matches!(&self.bubble.image, Some((t, s, _)) if *t == text && *s == scale);
+        if !cached {
+            let image = render_bubble(&text, scale);
+            self.bubble.image = Some((text, scale, image));
+        }
+        self.bubble.anchor = anchor;
+        self.bubble.follow = self
+            .rocky
+            .win
+            .visible
+            .then(|| anchor - head_anchor(self.rocky.foot, self.rocky.scale));
+        self.place_bubble(!cached || !self.bubble.win.visible);
+    }
+
+    fn place_bubble(&mut self, repaint: bool) {
+        let Some((_, _, image)) = &self.bubble.image else {
+            return;
+        };
+        let work = monitor_at(&self.monitors, self.bubble.anchor).work;
+        let top_left = image.screen_rect(self.bubble.anchor, work).top_left();
+        if repaint {
+            self.bubble.win.present(&image.canvas, top_left);
+        } else {
+            self.bubble.win.move_to(top_left);
+        }
+    }
+
+    fn follow_bubble(&mut self) {
+        if let Some(offset) = self.bubble.follow
+            && self.bubble.win.visible
+        {
+            let anchor = head_anchor(self.rocky.foot, self.rocky.scale) + offset;
+            if anchor != self.bubble.anchor {
+                self.bubble.anchor = anchor;
+                self.place_bubble(false);
+            }
+        }
+    }
+
+    fn show_prop(&mut self, prop: Prop) {
+        let at = match prop {
+            Prop::Ladder { x, bottom_y, .. } => IVec2::new(x, bottom_y - 1),
+            Prop::Zipline { from, .. } => from,
+        };
+        let scale = scale_at(&self.monitors, at, self.settings.scale_override);
+        let (canvas, rect) = render_prop(&prop, scale);
+        if self.prop.present(&canvas, rect.top_left()) {
+            self.prop.restack(Some(self.rocky.win.hwnd));
+        }
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Panel (input handling lives in `input.rs`)
+    // ----------------------------------------------------------------------------------
+
+    fn show_panel(&mut self, model: PanelModel) {
+        let scale = scale_at(&self.monitors, model.anchor, self.settings.scale_override);
+        let work = monitor_at(&self.monitors, model.anchor).work;
+        self.panel.open(model, scale, work);
+        self.hotkeys.set_escape(self.ctl, true);
+    }
+
+    fn hide_panel(&mut self) {
+        self.panel.close();
+        self.hotkeys.set_escape(self.ctl, false);
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Controller messages
+    // ----------------------------------------------------------------------------------
+
+    fn on_controller(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Reply {
+        match msg {
+            WM_TIMER => {
+                match wp {
+                    TIMER_TICK => self.on_tick(),
+                    TIMER_POLL => self.on_poll(),
+                    _ => {}
+                }
+                Reply::Ret(0)
+            }
+            WM_HOTKEY => {
+                match wp as i32 {
+                    hotkey::ID_TOGGLE => self.feed(Input::HotkeyPressed),
+                    hotkey::ID_PANEL_ESCAPE => self.feed(Input::PanelDismiss),
+                    _ => {}
+                }
+                Reply::Ret(0)
+            }
+            WM_APP_SHOW => {
+                self.feed(Input::ShowRequested);
+                Reply::Ret(0)
+            }
+            WM_APP_TRAY => match u32::from(loword(lp as usize)) {
+                NIN_SELECT | NIN_KEYSELECT => {
+                    self.feed(Input::ShowRequested);
+                    Reply::Ret(0)
+                }
+                WM_CONTEXTMENU => Reply::Menu(wparam_point(wp)),
+                _ => Reply::Ret(0),
+            },
+            WM_DISPLAYCHANGE | WM_DPICHANGED | WM_APP_REFRESH_MONITORS => {
+                self.refresh_monitors(false);
+                Reply::Ret(0)
+            }
+            WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
+                self.refresh_monitors(false);
+                Reply::Ret(0)
+            }
+            WM_POWERBROADCAST if wp == PBT_APMRESUMEAUTOMATIC as usize => {
+                // Back from sleep: the first tick after resume starts from dt = 0.
+                self.clock.reset();
+                Reply::Ret(1)
+            }
+            WM_QUERYENDSESSION => Reply::Ret(1),
+            WM_ENDSESSION => {
+                if wp != 0 {
+                    // Windows may end the process as soon as this returns: save now.
+                    self.feed(Input::QuitRequested);
+                    self.store.flush();
+                }
+                Reply::Ret(0)
+            }
+            WM_CLOSE => {
+                self.feed(Input::QuitRequested);
+                Reply::Ret(0)
+            }
+            m if m == self.taskbar_created && m != 0 => {
+                self.tray.add();
+                Reply::Ret(0)
+            }
+            _ => Reply::Default,
+        }
+    }
+
+    fn on_tick(&mut self) {
+        self.stats.ticks += 1;
+        let dt_ms = self.clock.advance(Instant::now());
+        let now_ms = unix_ms(SystemTime::now());
+        self.feed(Input::Tick { dt_ms, now_ms });
+    }
+
+    fn on_poll(&mut self) {
+        self.polls = self.polls.wrapping_add(1);
+        let fs = fullscreen::probe(&self.own_windows()).fullscreen();
+        if fs != self.fullscreen {
+            self.fullscreen = fs;
+            self.feed(Input::FullscreenChanged(fs));
+        }
+        self.store.flush_if_due(Instant::now());
+        if let Some(e) = self.store.last_error.take() {
+            debug_log(&format!("save failed: {e}"));
+        }
+        if self.polls.is_multiple_of(TOPMOST_EVERY_POLLS) && !self.exiting {
+            self.restack();
+        }
+        if !self.tray.added && self.polls.is_multiple_of(TRAY_RETRY_POLLS) {
+            self.tray.add();
+        }
+    }
+
+    /// Re-assert z-order: Rocky topmost, the prop just under him, bubble/panel/ghost above.
+    fn restack(&self) {
+        self.rocky.win.restack(None);
+        self.prop.restack(Some(self.rocky.win.hwnd));
+        self.bubble.win.restack(None);
+        self.panel.win.restack(None);
+        self.panel.ghost.restack(None);
+    }
+
+    /// Re-read the monitors and tell the core if anything changed (or `force`).
+    pub fn refresh_monitors(&mut self, force: bool) {
+        let mut found = monitors::enumerate();
+        if found.is_empty() {
+            found.push(FALLBACK_MONITOR);
+        }
+        if force || found != self.monitors {
+            self.monitors.clone_from(&found);
+            self.feed(Input::MonitorsChanged(found));
+        }
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Settings window and shutdown
+    // ----------------------------------------------------------------------------------
+
+    fn open_settings(&mut self) {
+        if let Some(d) = &self.settings_dlg {
+            d.focus();
+            return;
+        }
+        match SettingsDlg::open(&self.settings) {
+            Some(d) => {
+                DIALOG.with(|c| c.set(d.hwnd));
+                self.settings_dlg = Some(d);
+            }
+            None => debug_log("could not open the settings window"),
+        }
+    }
+
+    /// Close the settings window (OK, Cancel, Esc, the close box, or shutdown).
+    pub fn close_settings(&mut self) {
+        if let Some(mut d) = self.settings_dlg.take() {
+            DIALOG.with(|c| c.set(null_mut()));
+            d.destroy();
+        }
+        // Undo any "Test voice" preview volume.
+        self.audio
+            .send(AudioCmd::SetMaster(self.settings.effective_volume()));
+    }
+
+    /// Tear everything down and leave the message loop (`Output::Exit`).
+    pub fn shutdown(&mut self) {
+        if self.exiting {
+            return;
+        }
+        self.exiting = true;
+        // SAFETY: our timers on our window.
+        unsafe {
+            KillTimer(self.ctl, TIMER_TICK);
+            KillTimer(self.ctl, TIMER_POLL);
+        }
+        self.store.flush();
+        self.hotkeys.unregister_all(self.ctl);
+        self.tray.remove();
+        if let Some(mut d) = self.settings_dlg.take() {
+            DIALOG.with(|c| c.set(null_mut()));
+            d.destroy();
+        }
+        self.panel.destroy();
+        self.rocky.win.destroy();
+        self.bubble.win.destroy();
+        self.prop.destroy();
+        self.audio.shutdown();
+        // SAFETY: our controller; its WM_DESTROY posts WM_QUIT.
+        unsafe { DestroyWindow(self.ctl) };
+    }
+
+    fn on_message(&mut self, kind: Kind, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Reply {
+        match kind {
+            Kind::Controller => self.on_controller(msg, wp, lp),
+            Kind::Rocky => self.on_rocky(msg, wp, lp),
+            Kind::Panel => self.on_panel(msg, wp, lp),
+            Kind::Settings => self.on_settings(hwnd, msg, wp, lp),
+            Kind::Bubble | Kind::Prop | Kind::Ghost => Reply::Default,
+        }
+    }
+}
+
+/// Every RockyPet window procedure ends up here.
+pub fn route(kind: Option<Kind>, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // SAFETY (all DefWindowProcW / PostMessageW calls below): forwarding our own window's
+    // message unchanged, or re-posting it with no pointers.
+    let default = || unsafe { DefWindowProcW(hwnd, msg, wp, lp) };
+    let Some(kind) = kind else {
+        return default();
+    };
+    match (kind, msg) {
+        (Kind::Controller, WM_DESTROY) => {
+            // SAFETY: ends this thread's message loop.
+            unsafe { PostQuitMessage(0) };
+            return 0;
+        }
+        (Kind::Rocky | Kind::Panel | Kind::Bubble | Kind::Prop | Kind::Ghost, WM_MOUSEACTIVATE) => {
+            return MA_NOACTIVATE as LRESULT;
+        }
+        _ => {}
+    }
+    match with_app(|app| app.on_message(kind, hwnd, msg, wp, lp)) {
+        Ok(Reply::Ret(r)) => r,
+        Ok(Reply::Default) | Err(NoApp::Absent) => default(),
+        Ok(Reply::Menu(at)) => {
+            show_menu(at);
+            0
+        }
+        Err(NoApp::Busy) => {
+            if kind == Kind::Controller {
+                let deferred = match msg {
+                    WM_DISPLAYCHANGE | WM_DPICHANGED => Some((WM_APP_REFRESH_MONITORS, 0, 0)),
+                    WM_SETTINGCHANGE if wp == SPI_SETWORKAREA as usize => {
+                        Some((WM_APP_REFRESH_MONITORS, 0, 0))
+                    }
+                    WM_APP_SHOW | WM_APP_TRAY | WM_HOTKEY | WM_APP_REFRESH_MONITORS => {
+                        Some((msg, wp, lp))
+                    }
+                    _ => None,
+                };
+                if let Some((m, w, l)) = deferred {
+                    // SAFETY: see above.
+                    unsafe { PostMessageW(hwnd, m, w, l) };
+                    return 0;
+                }
+            }
+            default()
+        }
+    }
+}
+
+/// The shared menu (tray and Rocky's right-click), run with no `App` borrow held.
+fn show_menu(at: IVec2) {
+    let Ok((owner, entries)) = with_app(|a| {
+        (
+            a.ctl,
+            menu_model::entries(&a.tray_state, a.settings.free_roam),
+        )
+    }) else {
+        return;
+    };
+    if let Some(cmd) = super::menu::track(owner, &entries, at) {
+        let _ = with_app(|a| a.feed(Input::MenuAction(cmd)));
+    }
+}
+
+/// The message loop (with `IsDialogMessageW` for the settings window's Tab/Enter/Esc).
+pub fn message_loop() {
+    // SAFETY: a standard GetMessage loop on this thread.
+    unsafe {
+        let mut msg: MSG = std::mem::zeroed();
+        loop {
+            let r = GetMessageW(&mut msg, null_mut(), 0, 0);
+            if r == 0 || r == -1 {
+                break;
+            }
+            let dlg = DIALOG.with(Cell::get);
+            if !dlg.is_null() && IsDialogMessageW(dlg, &msg) != 0 {
+                continue;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+}
+
+/// Run the pet until it quits. Returns the process exit code.
+pub fn run(opts: &Opts) -> i32 {
+    let paths = paths::data_paths();
+    panic::install(paths.crash_log.clone(), false);
+    single_instance::set_app_user_model_id();
+    let _instance = match single_instance::acquire() {
+        Instance::AlreadyRunning => {
+            single_instance::wake_running_instance();
+            return 0;
+        }
+        Instance::First(guard) => Some(guard),
+        Instance::Unknown(code) => {
+            debug_log(&format!("CreateMutexW failed ({code}); running anyway"));
+            None
+        }
+    };
+    init_common_controls();
+    if opts.autostart {
+        debug_log("started from the Run key (--autostart)");
+    }
+    if !opts.unknown.is_empty() {
+        debug_log(&format!("ignoring arguments {:?}", opts.unknown));
+    }
+    let app = match App::create(paths) {
+        Ok(app) => app,
+        Err(e) => {
+            debug_log(&e);
+            return 1;
+        }
+    };
+    APP.with(|cell| *cell.borrow_mut() = Some(app));
+    let _ = with_app(App::start);
+    message_loop();
+    // Normally `Output::Exit` already shut everything down; make sure of it.
+    let app = APP.with(|cell| cell.borrow_mut().take());
+    if let Some(mut app) = app {
+        app.shutdown();
+    }
+    0
+}
+
+/// Install `app` as this thread's app (selftest session probe).
+pub fn install(app: App) {
+    APP.with(|cell| *cell.borrow_mut() = Some(app));
+}
+
+/// Remove and return this thread's app.
+pub fn uninstall() -> Option<App> {
+    APP.with(|cell| cell.borrow_mut().take())
+}

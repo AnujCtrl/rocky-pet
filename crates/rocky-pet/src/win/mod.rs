@@ -1,0 +1,58 @@
+//! The native Win32 shell around `rocky_core::Pet`: pure Win32 through `windows-sys`, no
+//! GUI framework. See `app.rs` for how the pieces fit together.
+//!
+//! | Module | What |
+//! |---|---|
+//! | [`app`] | `App`: owns every window and subsystem, feeds `Input`s to `Pet`, applies `Output`s; the message loop |
+//! | [`windows`] | window classes, the controller window, `Overlay` (a layered popup + its surface) |
+//! | [`surface`] | `LayeredSurface`: a top-down 32-bpp premultiplied DIB section + `UpdateLayeredWindow` |
+//! | [`input`] | Rocky's click / drag / right-click, the panel's hover / pick / drag-to-Rocky / close |
+//! | [`tray`], [`menu`] | `Shell_NotifyIconW` v4 icon + balloons; the shared `TrackPopupMenuEx` menu |
+//! | [`settings_dlg`] | the modeless native Settings window (common controls) |
+//! | [`hotkey`], [`autostart`] | `RegisterHotKey`; the `HKCU\...\Run` entry |
+//! | [`monitors`], [`fullscreen`] | `EnumDisplayMonitors` + DPI; the fullscreen-app probe |
+//! | [`audio_out`] | the `waveOut` thread driven by `rocky_core::Mixer` |
+//! | [`single_instance`], [`paths`], [`panic`] | mutex + AUMID; `%APPDATA%\RockyPet`; `crash.log` |
+//! | [`selftest`] | `--selftest` |
+
+pub mod app;
+pub mod audio_out;
+pub mod autostart;
+pub mod fullscreen;
+pub mod hotkey;
+pub mod input;
+pub mod menu;
+pub mod monitors;
+pub mod panic;
+pub mod paths;
+pub mod selftest;
+pub mod settings_dlg;
+pub mod single_instance;
+pub mod surface;
+pub mod tray;
+pub mod util;
+pub mod windows;
+
+use crate::cli::{Opts, USAGE};
+
+/// Entry point on Windows; returns the process exit code.
+pub fn main(opts: Opts) -> i32 {
+    if opts.is_report() {
+        util::attach_parent_console();
+    }
+    if opts.version {
+        println!("RockyPet {}", rocky_core::VERSION);
+        return 0;
+    }
+    if opts.help {
+        println!("{USAGE}");
+        return 0;
+    }
+    if let Some(name) = &opts.probe {
+        return selftest::run_probe(name);
+    }
+    if opts.selftest {
+        return selftest::run();
+    }
+    app::run(&opts)
+}
