@@ -1547,3 +1547,272 @@ fn chaos_keeps_every_invariant() {
         }
     }
 }
+
+// =====================================================================================
+// Rocky's ship Blip-A: the hull roof, Call Rocky's ladder, and the strict prop clean-up
+// =====================================================================================
+
+/// A 496 x 428 ship window with its roof at y = 500.
+const SHIP: IRect = IRect::new(600, 500, 1096, 928);
+const ROOF: f32 = 500.0;
+
+/// Rocky standing on the ship's roof.
+fn on_ship() -> Body {
+    let mut b = body_on(&[hd()]);
+    b.command(BodyCommand::SetShipRect(Some(SHIP)));
+    drop_from(&mut b, Vec2::new(850.0, 300.0));
+    assert!(b.is_on_ship(), "landed on the hull: {:?}", pos(&b));
+    b
+}
+
+/// Call Rocky from the taskbar at `x`; returns the trace until `ShipBoarded`.
+fn climb_from(b: &mut Body, x: f32) -> Vec<Frame> {
+    b.command(BodyCommand::SetShipRect(Some(SHIP)));
+    b.command(BodyCommand::Teleport {
+        foot: Vec2::new(x, FLOOR),
+    });
+    run(b, 600);
+    b.command(BodyCommand::ClimbToShip);
+    let mut frames = Vec::new();
+    for _ in 0..2_000 {
+        let f = trace(b, FRAME_MS).pop().unwrap();
+        let done = f.events.contains(&BodyEvent::ShipBoarded);
+        frames.push(f);
+        if done {
+            return frames;
+        }
+    }
+    panic!("never boarded");
+}
+
+#[test]
+fn rocky_lands_on_the_hull_roof_and_walks_along_it() {
+    let mut b = on_ship();
+    assert_eq!(pos(&b).y, ROOF);
+    let roof = b.ship_roof().unwrap();
+    assert_eq!((roof.left, roof.right, roof.y), (600.0, 1096.0, ROOF));
+    b.command(BodyCommand::Roam);
+    let frames = trace(&mut b, 1_500);
+    assert!(frames.iter().all(|f| f.pos.y == ROOF), "walks on the roof");
+    assert!(
+        frames.first().unwrap().pos.x != frames.last().unwrap().pos.x,
+        "and walks"
+    );
+}
+
+#[test]
+fn walking_off_the_hull_drops_him_to_the_taskbar() {
+    let mut b = on_ship();
+    b.command(BodyCommand::Roam);
+    // He turns back at the hull's ends a few times, then walks off one.
+    let t = run_until_event(&mut b, 200_000, landed);
+    assert!(t.is_some(), "he eventually wanders off an end");
+    assert!(!b.is_on_ship());
+    let x = pos(&b).x;
+    run(&mut b, 2_000);
+    assert_eq!(pos(&b).y, FLOOR, "down on the taskbar");
+    assert!(
+        !(600.0 + 40.0..1096.0 - 40.0).contains(&x),
+        "fell off an end, not through: {x}"
+    );
+}
+
+#[test]
+fn the_hull_carries_him_when_the_window_moves() {
+    let mut b = on_ship();
+    let x = pos(&b).x;
+    let moved = SHIP.offset(IVec2::new(120, -60));
+    b.command(BodyCommand::SetShipRect(Some(moved)));
+    assert_eq!(pos(&b), Vec2::new(x + 120.0, ROOF - 60.0));
+    assert!(b.is_on_ship());
+    let events = run(&mut b, 1_000);
+    assert_eq!(count(&events, landed), 0, "no fall");
+}
+
+#[test]
+fn minimizing_the_ship_drops_him_with_a_bounce() {
+    let mut b = on_ship();
+    b.command(BodyCommand::SetShipRect(None));
+    assert!(!b.is_on_ship());
+    assert_eq!(b.ship_roof(), None);
+    let frames = trace(&mut b, 4_000);
+    assert_eq!(frames[0].mode, AnimState::Fall, "falls at once");
+    let touch = frames
+        .iter()
+        .position(|f| f.pos.y == FLOOR)
+        .expect("reaches the taskbar");
+    assert!(
+        frames[touch..].iter().any(|f| f.pos.y < FLOOR - 1.0),
+        "a gentle bounce off the taskbar"
+    );
+    assert_eq!(frames.last().unwrap().pos.y, FLOOR);
+    assert!(frames.iter().any(|f| f.events.iter().any(landed)));
+    assert_ne!(b.mode(), AnimState::Fall);
+}
+
+#[test]
+fn climb_to_ship_builds_a_ladder_climbs_it_and_clears_it() {
+    let mut b = body_on(&[hd()]);
+    let frames = climb_from(&mut b, 300.0);
+    let ladders: Vec<Prop> = frames.iter().filter_map(|f| f.prop).collect();
+    assert!(!ladders.is_empty(), "a ladder goes up");
+    for p in &ladders {
+        let Prop::Ladder {
+            x, bottom_y, top_y, ..
+        } = *p
+        else {
+            panic!("only a ladder: {p:?}");
+        };
+        assert_eq!((bottom_y, top_y), (FLOOR as i32, SHIP.top));
+        assert!((SHIP.left..SHIP.right).contains(&x), "under the hull: {x}");
+    }
+    assert!(frames.iter().any(|f| f.mode == AnimState::Climb));
+    assert!(
+        frames
+            .iter()
+            .any(|f| f.events.contains(&BodyEvent::ClimbStarted))
+    );
+    // Approach first: he walks right, towards the ship.
+    assert!(frames[0].pos.x > 300.0 && frames[0].prop.is_none());
+    // Arrived: on the roof, the ladder gone.
+    assert!(b.is_on_ship());
+    assert_eq!(pos(&b).y, ROOF);
+    assert_eq!(b.active_prop(), None);
+    assert_eq!(frames.last().unwrap().prop, None);
+}
+
+#[test]
+fn climb_to_ship_on_the_roof_already_just_reports_boarded() {
+    let mut b = on_ship();
+    b.command(BodyCommand::ClimbToShip);
+    let events = run(&mut b, FRAME_MS);
+    assert_eq!(count(&events, |e| *e == BodyEvent::ShipBoarded), 1);
+    assert_eq!(b.active_prop(), None);
+}
+
+#[test]
+fn climb_to_ship_without_a_usable_roof_is_cancelled() {
+    // No ship.
+    let mut b = body_on(&[hd()]);
+    b.command(BodyCommand::ClimbToShip);
+    assert!(run(&mut b, FRAME_MS).contains(&BodyEvent::ShipClimbCancelled));
+    // A ship resting on the taskbar: nothing to climb.
+    let low = IRect::new(600, (FLOOR as i32) - 10, 1096, 1070);
+    b.command(BodyCommand::SetShipRect(Some(low)));
+    assert_eq!(b.ship_roof(), None);
+    b.command(BodyCommand::ClimbToShip);
+    assert!(run(&mut b, FRAME_MS).contains(&BodyEvent::ShipClimbCancelled));
+    // Free Roam has no floors, so no roof either.
+    let mut f = free_body();
+    f.command(BodyCommand::SetShipRect(Some(SHIP)));
+    assert_eq!(f.ship_roof(), None);
+    f.command(BodyCommand::ClimbToShip);
+    assert!(run(&mut f, FRAME_MS).contains(&BodyEvent::ShipClimbCancelled));
+    assert_eq!(f.active_prop(), None);
+}
+
+/// Start a climb and run until the ladder is up and he is on it.
+fn mid_climb() -> Body {
+    let mut b = body_on(&[hd()]);
+    b.command(BodyCommand::SetShipRect(Some(SHIP)));
+    b.command(BodyCommand::Teleport {
+        foot: Vec2::new(700.0, FLOOR),
+    });
+    run(&mut b, 600);
+    b.command(BodyCommand::ClimbToShip);
+    let t = run_until_event(&mut b, 20_000, |e| *e == BodyEvent::ClimbStarted);
+    assert!(t.is_some(), "climbing");
+    run(&mut b, 300);
+    assert!(b.active_prop().is_some());
+    assert!(pos(&b).y < FLOOR - 20.0, "on the ladder");
+    b
+}
+
+#[test]
+fn losing_the_ship_mid_climb_removes_the_ladder_at_once() {
+    let mut b = mid_climb();
+    b.command(BodyCommand::SetShipRect(None));
+    assert_eq!(b.active_prop(), None, "gone before the next frame");
+    let frames = trace(&mut b, 4_000);
+    assert!(frames[0].events.contains(&BodyEvent::ShipClimbCancelled));
+    assert!(frames.iter().all(|f| f.prop.is_none()));
+    assert_eq!(pos(&b).y, FLOOR, "fell back to the taskbar");
+}
+
+#[test]
+fn every_interruption_removes_the_ship_ladder() {
+    type Interrupt = fn(&mut Body);
+    let cases: [(&str, Interrupt); 4] = [
+        ("cancel", |b| b.command(BodyCommand::CancelStunt)),
+        ("drag", |b| {
+            b.command(BodyCommand::DragStart {
+                cursor: Vec2::new(900.0, 700.0),
+            })
+        }),
+        ("free roam", |b| b.set_free_roam(true)),
+        ("minimize", |b| b.command(BodyCommand::SetShipRect(None))),
+    ];
+    for (what, interrupt) in cases {
+        let mut b = mid_climb();
+        interrupt(&mut b);
+        assert_eq!(b.active_prop(), None, "{what}");
+        let frames = trace(&mut b, 2_000);
+        assert!(
+            frames.iter().all(|f| f.prop.is_none()),
+            "{what}: stays gone"
+        );
+        assert!(!b.is_on_ship(), "{what}");
+    }
+}
+
+#[test]
+fn a_moving_ship_retargets_the_climb_or_cancels_it() {
+    // Moved up a little (same x): the ladder grows to the new roof.
+    let mut b = mid_climb();
+    let up = SHIP.offset(IVec2::new(0, -40));
+    b.command(BodyCommand::SetShipRect(Some(up)));
+    let Some(Prop::Ladder { top_y, .. }) = b.active_prop() else {
+        panic!("still climbing");
+    };
+    assert_eq!(top_y, up.top);
+    let t = run_until_event(&mut b, 20_000, |e| *e == BodyEvent::ShipBoarded);
+    assert!(t.is_some());
+    assert_eq!(pos(&b).y, up.top as f32);
+    assert_eq!(b.active_prop(), None);
+    // Moved far sideways: the ladder no longer reaches it, so the climb ends.
+    let mut b = mid_climb();
+    b.command(BodyCommand::SetShipRect(Some(
+        SHIP.offset(IVec2::new(700, 0)),
+    )));
+    assert_eq!(b.active_prop(), None);
+    assert!(run(&mut b, FRAME_MS).contains(&BodyEvent::ShipClimbCancelled));
+}
+
+#[test]
+fn a_thrown_rocky_passes_up_through_the_hull_and_lands_on_top() {
+    let mut b = body_on(&[hd()]);
+    b.command(BodyCommand::SetShipRect(Some(SHIP)));
+    b.command(BodyCommand::Teleport {
+        foot: Vec2::new(850.0, FLOOR),
+    });
+    run(&mut b, 600);
+    // Grab him under the ship and fling him straight up through it.
+    b.command(BodyCommand::DragStart {
+        cursor: Vec2::new(850.0, 980.0),
+    });
+    for i in 1..=4 {
+        b.command(BodyCommand::DragMove {
+            cursor: Vec2::new(850.0, 980.0 - 90.0 * i as f32),
+        });
+        run(&mut b, 16);
+    }
+    b.command(BodyCommand::DragEnd {
+        cursor: Vec2::new(850.0, 620.0),
+    });
+    let frames = trace(&mut b, 6_000);
+    assert!(frames.iter().any(|f| f.pos.y < ROOF), "flew above the roof");
+    assert!(
+        b.is_on_ship() || pos(&b).y == FLOOR,
+        "landed somewhere solid"
+    );
+}

@@ -315,17 +315,54 @@ impl FreeRoam {
 
 const EPS: f32 = 1e-3;
 
-/// The monitors as Rocky's terrain: each work area's bottom edge is a floor segment.
+/// An extra one-way floor above the taskbar: the top edge of Rocky's ship window. He lands
+/// on it from above and walks on it, passes through it from below, and walks off its ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Platform {
+    /// Columns `left..right` (half-open, like monitor floors) carry him.
+    pub left: f32,
+    pub right: f32,
+    /// The roof's height (where his feet stand).
+    pub y: f32,
+    /// The monitor the platform is on (reported as the floor's monitor).
+    pub monitor: usize,
+}
+
+impl Platform {
+    /// Column `x` is over the roof.
+    pub fn spans(&self, x: f32) -> bool {
+        x >= self.left && x < self.right
+    }
+
+    /// Feet at (`x`, `y`) stand on the roof.
+    pub fn carries(&self, x: f32, y: f32) -> bool {
+        self.spans(x) && (y - self.y).abs() < 0.5
+    }
+}
+
+/// The monitors as Rocky's terrain: each work area's bottom edge is a floor segment, plus
+/// an optional [`Platform`] (the ship's hull roof).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct World {
     monitors: Vec<Monitor>,
+    platform: Option<Platform>,
 }
 
 impl World {
     pub fn new(monitors: &[Monitor]) -> Self {
         Self {
             monitors: monitors.to_vec(),
+            platform: None,
         }
+    }
+
+    /// Add (or remove) the one-way platform.
+    pub fn set_platform(&mut self, platform: Option<Platform>) {
+        self.platform = platform;
+    }
+
+    pub fn platform(&self) -> Option<Platform> {
+        self.platform
     }
 
     pub fn monitors(&self) -> &[Monitor] {
@@ -347,7 +384,8 @@ impl World {
 
     /// The floor Rocky lands on falling straight down from `(x, y)`: the highest floor at
     /// or below `y` whose work area spans column `x` (half-open, so a seam between two
-    /// monitors belongs to the right one). Returns `(monitor index, floor y)`.
+    /// monitors belongs to the right one), or the platform if it is higher still. Returns
+    /// `(monitor index, floor y)`.
     pub fn floor_under(&self, x: f32, y: f32) -> Option<(usize, f32)> {
         let mut best: Option<(usize, f32)> = None;
         for (i, m) in self.monitors.iter().enumerate() {
@@ -360,6 +398,13 @@ impl World {
             {
                 best = Some((i, floor));
             }
+        }
+        if let Some(p) = self.platform
+            && p.spans(x)
+            && p.y >= y - EPS
+            && best.is_none_or(|(_, b)| p.y < b)
+        {
+            best = Some((p.monitor, p.y));
         }
         best
     }
@@ -833,6 +878,64 @@ mod tests {
             "off every monitor: the desktop top"
         );
         assert_eq!(World::default().ceiling_at(0.0, 128.0), f32::MIN);
+    }
+
+    #[test]
+    fn the_platform_is_a_one_way_floor() {
+        let mut w = World::new(&[hd()]);
+        w.set_platform(Some(Platform {
+            left: 400.0,
+            right: 1000.0,
+            y: 600.0,
+            monitor: 0,
+        }));
+        assert_eq!(w.floor_under(500.0, 100.0), Some((0, 600.0)), "from above");
+        assert_eq!(
+            w.floor_under(500.0, 600.0),
+            Some((0, 600.0)),
+            "standing on it"
+        );
+        assert_eq!(w.floor_under(500.0, 700.0), Some((0, 1032.0)), "from below");
+        assert_eq!(w.floor_under(1000.0, 100.0), Some((0, 1032.0)), "half-open");
+        assert_eq!(w.floor_under(399.9, 100.0), Some((0, 1032.0)));
+        let p = w.platform().unwrap();
+        assert!(p.carries(400.0, 600.2) && !p.carries(400.0, 601.0) && !p.carries(1000.0, 600.0));
+        w.set_platform(None);
+        assert_eq!(w.floor_under(500.0, 100.0), Some((0, 1032.0)));
+    }
+
+    #[test]
+    fn falling_onto_the_platform_touches_down_on_it() {
+        let mut w = World::new(&[hd()]);
+        w.set_platform(Some(Platform {
+            left: 400.0,
+            right: 1000.0,
+            y: 600.0,
+            monitor: 0,
+        }));
+        let (mut p, mut v) = (Vec2::new(500.0, 590.0), Vec2::new(0.0, 900.0));
+        let mut touched = None;
+        for _ in 0..PHYSICS_HZ {
+            if let Some(t) = air_substep(&w, &mut p, &mut v, 2.0).touchdown {
+                touched = Some(t);
+                break;
+            }
+        }
+        assert_eq!(touched.map(|t| t.0), Some(0));
+        assert_eq!(p.y, 600.0);
+        // Thrown up from below, he flies straight through it, then lands on it from above.
+        let (mut p, mut v) = (Vec2::new(500.0, 1000.0), Vec2::new(0.0, -1500.0));
+        let (mut highest, mut landed) = (p.y, None);
+        for _ in 0..PHYSICS_HZ * 3 {
+            let out = air_substep(&w, &mut p, &mut v, 2.0);
+            highest = highest.min(p.y);
+            if out.touchdown.is_some() {
+                landed = Some(p.y);
+                break;
+            }
+        }
+        assert!(highest < 600.0, "passed the roof: {highest}");
+        assert_eq!(landed, Some(600.0), "and came down on it");
     }
 
     // -- flight -----------------------------------------------------------------------

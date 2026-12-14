@@ -23,6 +23,15 @@
 //! * Free Roam: `physics::FreeRoam`, a tick-exact port of engine.py, at 30 Hz.
 //! * Stunt: `props::StuntRun` (build a ladder, climb it, ride a zipline), after which the
 //!   ordinary gravity code drops him onto the floor.
+//! * Ship: while Rocky's ship window is open ([`BodyCommand::SetShipRect`]) its top edge is
+//!   a one-way floor in taskbar mode (`physics::Platform`): he lands on the hull roof from
+//!   above, wanders on it (turning at its ends a few times, then walking off and falling
+//!   back to the taskbar), rides along when the window moves, and drops when it is
+//!   minimized. [`BodyCommand::ClimbToShip`] walks him under the hull, builds a ladder up to
+//!   the roof and climbs aboard (`props::ShipClimbRun`).
+//! * Props never outlive what they are for: every interruption (a drag, `Stop`,
+//!   `CancelStunt`, a teleport, Free Roam, new monitors, the ship going away) ends the stunt
+//!   or climb, and [`Body::active_prop`] is `None` from that moment.
 
 pub mod physics;
 pub mod props;
@@ -34,12 +43,16 @@ use crate::geom::{BASE_DPI, IRect, IVec2, Monitor, Vec2, monitor_index_at, sprit
 use crate::io::Prop;
 
 use physics::{
-    BOUNCE_FRICTION, BOUNCE_RESTITUTION, Bounds, FOOTSTEP_SUBSTEPS, FreeRoam, IDLE_TICKS,
-    MARGIN_1X, MAX_BOUNCES, MAX_STEP_MS, MAX_THROW_SPEED_1X, MIN_BOUNCE_SPEED_1X, PHYSICS_HZ,
-    ROAM_TICKS, SETTLE_MS, STEP_UP_1X, SUBSTEPS_PER_ENGINE_TICK, THROW_WINDOW_MS, ThrowTracker,
-    WALK_SPEED_1X, World, clamp_or_mid, roam_bounds, substeps, walk_range, walking_direction,
+    BOUNCE_FRICTION, BOUNCE_RESTITUTION, Bounds, FOOTSTEP_SUBSTEPS, FreeRoam, HEAD_ROOM_1X,
+    IDLE_TICKS, MARGIN_1X, MAX_BOUNCES, MAX_STEP_MS, MAX_THROW_SPEED_1X, MIN_BOUNCE_SPEED_1X,
+    PHYSICS_HZ, Platform, ROAM_TICKS, SETTLE_MS, STEP_UP_1X, SUBSTEPS_PER_ENGINE_TICK,
+    THROW_WINDOW_MS, ThrowTracker, WALK_SPEED_1X, World, clamp_or_mid, roam_bounds, substeps,
+    walk_range, walking_direction,
 };
-use props::{StuntRun, StuntStep};
+use props::{
+    MIN_SHIP_CLIMB_1X, SHIP_EDGE_1X, ShipClimbRun, ShipClimbStage, ShipClimbStep, StuntRun,
+    StuntStep,
+};
 
 /// Chance that a roaming Rocky turns around when he resumes walking after a pause.
 const TURN_AFTER_PAUSE: f32 = 0.3;
@@ -51,6 +64,9 @@ const FIRST_AUTO_STUNT_MS: u32 = 30_000;
 const AUTO_STUNT_COOLDOWN_MS: u32 = 60_000;
 /// Horizontal speeds below this (px/s) keep his facing.
 const FACING_SPEED: f32 = 1.0;
+/// After boarding (or landing on) the ship, a wandering Rocky turns at the hull's ends this
+/// many times before he walks off one.
+const SHIP_TURNS: std::ops::RangeInclusive<u8> = 1..=3;
 
 /// What the mind asks the body to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -81,8 +97,17 @@ pub enum BodyCommand {
     },
     /// Build a Xenonite ladder, climb it, then ride a zipline back down to the floor.
     BuildStunt,
-    /// Abandon a stunt in progress: drop the prop and fall back to the floor.
+    /// Abandon a stunt (or a climb onto the ship) in progress: drop the prop and fall back
+    /// to the floor.
     CancelStunt,
+    /// The ship window's screen rectangle (`Some`), or `None` once it is minimized. In
+    /// taskbar mode its top edge is a floor; a Rocky standing on it rides along when it
+    /// moves and falls when it goes away.
+    SetShipRect(Option<IRect>),
+    /// Walk under the ship, build a Xenonite ladder up to its roof and climb aboard
+    /// ([`BodyEvent::ShipBoarded`]), or [`BodyEvent::ShipClimbCancelled`] when there is no
+    /// way up (no ship, Free Roam, held) or the climb is interrupted.
+    ClimbToShip,
 }
 
 /// What happened during a [`Body::step`], for the mind to react to.
@@ -104,6 +129,14 @@ pub enum BodyEvent {
     ZipStarted,
     /// The stunt is over and Rocky is back on a floor.
     StuntFinished,
+    /// The stunt's zipline ride ended normally (he let go at the far end); not sent for an
+    /// abandoned stunt. `StuntFinished` follows once he lands.
+    StuntCompleted,
+    /// He climbed the ladder onto the ship's hull roof (the ladder is gone), or was already
+    /// standing there when asked to climb.
+    ShipBoarded,
+    /// A `ClimbToShip` ended without boarding.
+    ShipClimbCancelled,
 }
 
 /// What the mind last asked for.
@@ -125,6 +158,8 @@ enum Phase {
     Dragged { offset: Vec2 },
     /// The Xenonite stunt.
     Stunt(StuntRun),
+    /// Walking under the ship, building a ladder to it and climbing it.
+    ShipClimb(ShipClimbRun),
     /// engine.py's gravity-free diagonal roaming.
     Free,
 }
@@ -198,6 +233,14 @@ pub struct Body {
     stunt_owed: bool,
     /// Substeps until an autonomous stunt is allowed.
     stunt_cooldown: u32,
+    /// The ship window, as last set by `SetShipRect`.
+    ship: Option<IRect>,
+    /// Hull-end turnarounds left while wandering on the ship's roof.
+    ship_turns: u8,
+    /// A `ClimbToShip` waits for him to stand on a floor.
+    ship_climb_pending: bool,
+    /// Events caused by commands, sent at the start of the next `step`.
+    owed: Vec<BodyEvent>,
 }
 
 impl Body {
@@ -231,6 +274,10 @@ impl Body {
             stunt_pending: false,
             stunt_owed: false,
             stunt_cooldown: substeps(FIRST_AUTO_STUNT_MS),
+            ship: None,
+            ship_turns: 0,
+            ship_climb_pending: false,
+            owed: Vec::new(),
         }
     }
 
@@ -239,10 +286,12 @@ impl Body {
     pub fn set_monitors(&mut self, monitors: &[Monitor]) {
         let old = self.monitor();
         let old_was_reported = self.reported == Some(self.mon);
+        let was_on_ship = self.is_on_ship();
         self.world = World::new(monitors);
         if monitors.is_empty() {
             return;
         }
+        self.update_platform();
         if !self.placed {
             self.place_initially();
             return;
@@ -264,6 +313,9 @@ impl Body {
                 self.abort_stunt();
             }
         }
+        if was_on_ship && !self.is_on_ship() && self.phase == Phase::Ground {
+            self.fall_from_here();
+        }
         self.reclamp();
     }
 
@@ -273,6 +325,7 @@ impl Body {
             return;
         }
         self.free_roam = on;
+        self.update_platform();
         if !self.placed || matches!(self.phase, Phase::Dragged { .. }) {
             return; // applied on placement / release
         }
@@ -296,8 +349,13 @@ impl Body {
     /// `Settings::scale_override`; the size used for edges and collisions follows
     /// `geom::sprite_scale` of the monitor Rocky is on.
     pub fn set_scale_override(&mut self, scale: Option<u32>) {
+        let was_on_ship = self.is_on_ship();
         self.scale_override = scale;
+        self.update_platform();
         if self.placed {
+            if was_on_ship && !self.is_on_ship() {
+                self.fall_from_here();
+            }
             self.reclamp();
         }
     }
@@ -338,11 +396,14 @@ impl Body {
                 self.abort_stunt();
                 self.stunt_pending = false;
             }
+            BodyCommand::SetShipRect(rect) => self.set_ship_rect(rect),
+            BodyCommand::ClimbToShip => self.climb_to_ship(),
         }
     }
 
     /// Advance `dt_ms` of simulated time (fixed internal timestep), appending events.
     pub fn step(&mut self, dt_ms: u32, events: &mut Vec<BodyEvent>) {
+        events.append(&mut self.owed);
         if self.world.is_empty() || !self.placed {
             return;
         }
@@ -365,8 +426,24 @@ impl Body {
     pub fn active_prop(&self) -> Option<Prop> {
         match &self.phase {
             Phase::Stunt(run) => Some(run.prop()),
+            Phase::ShipClimb(run) => run.prop(),
             _ => None,
         }
+    }
+
+    /// Rocky stands on the ship's hull roof.
+    pub fn is_on_ship(&self) -> bool {
+        self.phase == Phase::Ground
+            && self
+                .world
+                .platform()
+                .is_some_and(|p| p.carries(self.pos.x, self.pos.y))
+    }
+
+    /// The ship's hull roof as a floor, while the ship is open and usable (taskbar mode,
+    /// room for his head above it, clearly above the taskbar).
+    pub fn ship_roof(&self) -> Option<Platform> {
+        self.world.platform()
     }
 
     /// Rocky's current integer sprite scale (see `geom::sprite_scale`).
@@ -400,6 +477,7 @@ impl Body {
             Phase::Dragged { .. } => AnimState::Dragged,
             Phase::Air { .. } => AnimState::Fall,
             Phase::Stunt(run) => run.mode(),
+            Phase::ShipClimb(run) => run.mode(),
             Phase::Ground if self.settle > 0 || self.stunt_pending => AnimState::Idle,
             Phase::Ground | Phase::Free if walking => AnimState::Run,
             Phase::Ground | Phase::Free => AnimState::Idle,
@@ -465,6 +543,9 @@ impl Body {
                 }
             }
             Phase::Ground => {
+                if self.is_on_ship() {
+                    return; // the hull roof is his floor
+                }
                 // Docked, undocked or the taskbar moved: his feet follow the floor.
                 let floor = m.floor_y() as f32;
                 self.pos.y = floor;
@@ -478,7 +559,7 @@ impl Body {
                 }
             }
             Phase::Air { .. } => self.place_legally(),
-            Phase::Stunt(_) => {}
+            Phase::Stunt(_) | Phase::ShipClimb(_) => {}
         }
     }
 
@@ -630,7 +711,11 @@ impl Body {
     }
 
     fn build_stunt(&mut self) {
-        if !self.placed || self.stunt_pending || matches!(self.phase, Phase::Stunt(_)) {
+        if !self.placed
+            || self.stunt_pending
+            || self.ship_climb_pending
+            || matches!(self.phase, Phase::Stunt(_) | Phase::ShipClimb(_))
+        {
             return;
         }
         self.stunt_owed = true;
@@ -661,9 +746,25 @@ impl Body {
         true
     }
 
-    /// Abandon a running stunt: the prop goes, and he drops from wherever he is
-    /// (`StuntFinished` follows once he is back on a floor).
+    /// Abandon a running stunt or climb onto the ship: the prop goes, and he drops from
+    /// wherever he is (`StuntFinished` follows once he is back on a floor after a stunt,
+    /// `ShipClimbCancelled` with the next step after a climb).
     fn abort_stunt(&mut self) {
+        if self.ship_climb_pending {
+            self.ship_climb_pending = false;
+            self.owed.push(BodyEvent::ShipClimbCancelled);
+        }
+        if let Phase::ShipClimb(run) = &self.phase {
+            let on_floor = run.stage() != ShipClimbStage::Climb;
+            self.owed.push(BodyEvent::ShipClimbCancelled);
+            if on_floor {
+                self.phase = Phase::Ground;
+            } else {
+                self.facing = walking_direction(self.facing.faces_right());
+                self.fall_from_here();
+            }
+            return;
+        }
         let Phase::Stunt(run) = &self.phase else {
             return;
         };
@@ -682,6 +783,182 @@ impl Body {
         }
     }
 
+    /// Start falling from where he is (the floor under him went away).
+    fn fall_from_here(&mut self) {
+        self.vel = Vec2::ZERO;
+        self.settle = 0;
+        self.phase = Phase::Air {
+            bounces: 0,
+            touched: false,
+        };
+    }
+
+    // ----------------------------------------------------------------------------------
+    // The ship
+    // ----------------------------------------------------------------------------------
+
+    /// Recompute the hull roof floor from the ship rect, the monitors and the mode.
+    fn update_platform(&mut self) {
+        let roof = self.ship.and_then(|r| self.roof_for(r));
+        self.world.set_platform(roof);
+    }
+
+    /// The hull roof of a ship window at `r`, if Rocky can use it: taskbar mode, the roof's
+    /// middle on a monitor, room for his head above it, clearly above that monitor's floor,
+    /// and wide enough to stand on (clipped to the work area).
+    fn roof_for(&self, r: IRect) -> Option<Platform> {
+        if self.free_roam || r.is_empty() {
+            return None;
+        }
+        let top_mid = IVec2::new(r.left + r.width() / 2, r.top);
+        let i = monitor_index_at(self.world.monitors(), top_mid)?;
+        let m = self.world.get(i)?;
+        let s = m.sprite_scale(self.scale_override) as f32;
+        let y = r.top as f32;
+        let (left, right) = (
+            r.left.max(m.work.left) as f32,
+            r.right.min(m.work.right) as f32,
+        );
+        let head_room = y - HEAD_ROOM_1X * s >= m.bounds.top as f32;
+        let above_floor = y <= m.floor_y() as f32 - MIN_SHIP_CLIMB_1X * s;
+        let roomy = right - left >= 4.0 * SHIP_EDGE_1X * s;
+        (head_room && above_floor && roomy).then_some(Platform {
+            left,
+            right,
+            y,
+            monitor: i,
+        })
+    }
+
+    fn set_ship_rect(&mut self, rect: Option<IRect>) {
+        let rect = rect.filter(|r| !r.is_empty());
+        let old = self.ship;
+        let was_on = self.is_on_ship();
+        self.ship = rect;
+        self.update_platform();
+        let roof = self.world.platform();
+        // A climb heads for the moved roof, or ends when there is none.
+        if let Phase::ShipClimb(run) = self.phase {
+            match roof.and_then(|p| self.retarget_climb(run, p)) {
+                Some(run) => self.phase = Phase::ShipClimb(run),
+                None => self.abort_stunt(),
+            }
+        }
+        if roof.is_none() && self.ship_climb_pending {
+            self.ship_climb_pending = false;
+            self.owed.push(BodyEvent::ShipClimbCancelled);
+        }
+        if !was_on {
+            return;
+        }
+        match (old, rect, roof) {
+            (Some(o), Some(n), Some(p)) => {
+                // He rides along on the hull.
+                self.pos.x += (n.left - o.left) as f32;
+                self.pos.y = p.y;
+                if p.spans(self.pos.x) {
+                    self.mon = p.monitor;
+                } else {
+                    self.fall_from_here();
+                }
+            }
+            // The hull is gone from under his feet.
+            _ => self.fall_from_here(),
+        }
+    }
+
+    /// A running climb adjusted to a moved roof `p`; `None` when its ladder no longer
+    /// reaches the hull.
+    fn retarget_climb(&self, mut run: ShipClimbRun, p: Platform) -> Option<ShipClimbRun> {
+        let s = self.scale_f();
+        let edge = SHIP_EDGE_1X * s;
+        let (lo, hi) = (p.left + edge, p.right - edge);
+        let x = run.ladder_x as f32;
+        if run.stage() == ShipClimbStage::Approach {
+            run.ladder_x = clamp_or_mid(x, lo, hi).round() as i32;
+        } else if x < lo || x > hi || p.y > run.bottom_y as f32 - MIN_SHIP_CLIMB_1X * s {
+            return None;
+        }
+        run.top_y = p.y.round() as i32;
+        Some(run)
+    }
+
+    fn climb_to_ship(&mut self) {
+        let able = self.placed
+            && !self.free_roam
+            && self.world.platform().is_some()
+            && !matches!(self.phase, Phase::Dragged { .. });
+        if !able {
+            self.owed.push(BodyEvent::ShipClimbCancelled);
+            return;
+        }
+        if self.ship_climb_pending || matches!(self.phase, Phase::ShipClimb(_)) {
+            return; // already on the way
+        }
+        if self.is_on_ship() {
+            self.owed.push(BodyEvent::ShipBoarded);
+            return;
+        }
+        // A stunt in progress gives way: he drops from it, then heads for the ship.
+        self.abort_stunt();
+        self.stunt_pending = false;
+        self.ship_climb_pending = true;
+    }
+
+    /// Start a pending climb where he stands; false (with an event) when there is nothing
+    /// to climb, or he already stands on the roof.
+    fn start_ship_climb(&mut self, events: &mut Vec<BodyEvent>) -> bool {
+        let Some(p) = self.world.platform() else {
+            events.push(BodyEvent::ShipClimbCancelled);
+            return false;
+        };
+        if p.carries(self.pos.x, self.pos.y) {
+            self.board_ship(events);
+            return false;
+        }
+        let s = self.scale_f();
+        if self.pos.y - p.y < MIN_SHIP_CLIMB_1X * s {
+            // He stands on a floor level with or above the roof: no ladder to build.
+            events.push(BodyEvent::ShipClimbCancelled);
+            return false;
+        }
+        let edge = SHIP_EDGE_1X * s;
+        let x = clamp_or_mid(self.pos.x, p.left + edge, p.right - edge).round();
+        let run = ShipClimbRun::new(x as i32, self.pos.y.round() as i32, p.y.round() as i32);
+        self.vel = Vec2::ZERO;
+        self.phase = Phase::ShipClimb(run);
+        true
+    }
+
+    /// Standing on the roof after a climb (or a pending climb that found him there).
+    fn board_ship(&mut self, events: &mut Vec<BodyEvent>) {
+        self.phase = Phase::Ground;
+        self.vel = Vec2::ZERO;
+        self.settle = substeps(SETTLE_MS);
+        self.footstep = FOOTSTEP_SUBSTEPS / 2;
+        self.wander = Wander::walking(&mut self.rng);
+        self.ship_turns = self.rng.u8(SHIP_TURNS);
+        if let Some(p) = self.world.platform() {
+            // Face along the roof, towards its middle.
+            self.facing = walking_direction(self.pos.x < (p.left + p.right) * 0.5);
+        }
+        events.push(BodyEvent::ShipBoarded);
+    }
+
+    /// A stunt needs the taskbar: walk off the nearer end of the hull first.
+    fn walk_off_ship(&mut self, events: &mut Vec<BodyEvent>) {
+        let Some(p) = self.world.platform() else {
+            return;
+        };
+        let right = self.pos.x - p.left >= p.right - self.pos.x;
+        let dir = if right { 1.0 } else { -1.0 };
+        self.facing = walking_direction(right);
+        if self.try_walk(dir, events) == Walk::Blocked {
+            // The hull's end is against a wall (a screen edge): no stunt from here.
+            self.stunt_pending = false;
+        }
+    }
+
     // ----------------------------------------------------------------------------------
     // Simulation
     // ----------------------------------------------------------------------------------
@@ -693,6 +970,7 @@ impl Body {
             Phase::Air { .. } => self.air_substep(events),
             Phase::Dragged { .. } => {}
             Phase::Stunt(_) => self.stunt_substep(events),
+            Phase::ShipClimb(_) => self.ship_climb_substep(events),
             Phase::Free => self.free_substep(events),
         }
         if self.stunt_owed
@@ -743,7 +1021,17 @@ impl Body {
             self.footstep = FOOTSTEP_SUBSTEPS / 2;
             return;
         }
+        if self.ship_climb_pending {
+            self.ship_climb_pending = false;
+            if self.start_ship_climb(events) {
+                return;
+            }
+        }
         if self.stunt_pending {
+            if self.is_on_ship() {
+                self.walk_off_ship(events);
+                return;
+            }
             self.stunt_pending = false;
             if self.start_stunt() {
                 return;
@@ -837,6 +1125,20 @@ impl Body {
             return;
         }
         let dir = if self.facing.faces_right() { 1.0 } else { -1.0 };
+        if self.ship_turns > 0
+            && let Some(p) = self.world.platform()
+            && self.is_on_ship()
+        {
+            let edge = SHIP_EDGE_1X * self.scale_f();
+            let nx = self.pos.x + dir * self.walk_step();
+            if nx < p.left + edge || nx >= p.right - edge {
+                // The end of the hull: turn back (a few times; then he walks off it).
+                self.ship_turns -= 1;
+                self.facing = self.facing.mirrored();
+                events.push(BodyEvent::Turned);
+                return;
+            }
+        }
         if self.try_walk(dir, events) == Walk::Blocked {
             let (margin, step_up) = (self.margin(), self.step_up());
             let back = self.pos.x - dir * self.walk_step();
@@ -857,7 +1159,9 @@ impl Body {
         }
         self.wander.left = self.wander.left.saturating_sub(1);
         if self.wander.left == 0 {
-            let fancy = self.stunt_cooldown == 0 && self.rng.f32() < AUTO_STUNT_CHANCE;
+            let fancy = self.stunt_cooldown == 0
+                && !self.is_on_ship()
+                && self.rng.f32() < AUTO_STUNT_CHANCE;
             if !(fancy && self.start_stunt()) {
                 self.wander = Wander::pausing(&mut self.rng);
             }
@@ -908,6 +1212,9 @@ impl Body {
         self.facing = walking_direction(self.facing.faces_right());
         self.wander = Wander::walking(&mut self.rng);
         self.footstep = FOOTSTEP_SUBSTEPS / 2;
+        if self.is_on_ship() {
+            self.ship_turns = self.rng.u8(SHIP_TURNS);
+        }
     }
 
     fn stunt_substep(&mut self, events: &mut Vec<BodyEvent>) {
@@ -929,6 +1236,53 @@ impl Body {
                     bounces: 0,
                     touched: false,
                 };
+                events.push(BodyEvent::StuntCompleted);
+            }
+        }
+    }
+
+    fn ship_climb_substep(&mut self, events: &mut Vec<BodyEvent>) {
+        let Phase::ShipClimb(mut run) = self.phase else {
+            return;
+        };
+        if run.stage() == ShipClimbStage::Approach {
+            let target = run.ladder_x as f32;
+            let dx = target - self.pos.x;
+            if dx.abs() <= self.walk_step() {
+                self.pos.x = target;
+                run.start_build(self.pos.y.round() as i32);
+                self.footstep = FOOTSTEP_SUBSTEPS / 2;
+                self.phase = Phase::ShipClimb(run);
+                return;
+            }
+            let dir = dx.signum();
+            self.facing = walking_direction(dir > 0.0);
+            let walked = self.try_walk(dir, events);
+            if walked == Walk::Blocked {
+                self.phase = Phase::Ground; // a wall between him and the ship
+                events.push(BodyEvent::ShipClimbCancelled);
+            } else if !matches!(self.phase, Phase::ShipClimb(_)) {
+                events.push(BodyEvent::ShipClimbCancelled); // walked off a ledge
+            }
+            return;
+        }
+        let step = run.advance(self.scale_f());
+        if let Some(foot) = run.foot() {
+            self.pos = foot;
+        }
+        if run.stage() == ShipClimbStage::Climb {
+            self.facing = ShipClimbRun::climb_facing(self.facing);
+        }
+        match step {
+            ShipClimbStep::Continue => self.phase = Phase::ShipClimb(run),
+            ShipClimbStep::ClimbStarted => {
+                self.phase = Phase::ShipClimb(run);
+                events.push(BodyEvent::ClimbStarted);
+            }
+            ShipClimbStep::Arrived => {
+                self.pos = Vec2::new(run.ladder_x as f32, run.top_y as f32);
+                self.stunt_cooldown = substeps(AUTO_STUNT_COOLDOWN_MS);
+                self.board_ship(events);
             }
         }
     }

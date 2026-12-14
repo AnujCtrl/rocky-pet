@@ -17,17 +17,37 @@
 //! is hidden, behind a fullscreen app, paused or asleep. The low rate is 5 Hz, not 1 Hz:
 //! the shell clamps `dt_ms` to 250 ms, so at 1 Hz every tick would lose 750 ms and a
 //! Pomodoro running behind a hidden Rocky would take four times too long.
+//!
+//! # Rocky's ship *Blip-A*
+//! `MenuCmd::OpenShip` sends [`Output::ShowShip`]; the shell reports the window with
+//! `ShipOpened` / `ShipMoved` (forwarded to the body as its hull roof) and `ShipMinimized`
+//! (the roof goes, a perched Rocky falls, the core answers `HideShip`). While it is open,
+//! [`Output::UpdateShip`] carries every change of [`Pet::ship_model`] (bond, trophies, the
+//! focus label, Rocky being aboard). "Call Rocky" (and, now and then, Rocky himself) runs a
+//! climb onto the hull in [`BrainState::Stunt`].
+//!
+//! # Trophies
+//! After every bond-changing moment (`celebrate`) the earned trophies are re-checked; each
+//! new one is persisted and celebrated with a queued bubble, and an open ship updates.
+//!
+//! # Petting
+//! `RockyPetStroke` (hover-rubbing) and the menu's "Pet Rocky" heat Rocky up (see
+//! `mind::brain`): warm steps clap with a swelling chord, the climax is a big excited
+//! reaction that earns the pet's bond credit, and [`Output::SetPetSparkle`] follows the heat.
 
 use std::collections::VecDeque;
+use std::ops::RangeInclusive;
 
 use crate::anim::{AnimKey, AnimState, Sound, head_anchor};
 use crate::body::{Body, BodyCommand, BodyEvent};
-use crate::geom::{IVec2, Monitor, Vec2, monitor_index_at};
-use crate::io::{ChipItem, Input, MenuCmd, Output, PanelModel, PersistedState, Prop};
-use crate::mind::bond::{BondOutcome, FriendshipBond};
+use crate::geom::{IRect, IVec2, Monitor, Vec2, monitor_index_at};
+use crate::io::{
+    ChipItem, Input, MenuCmd, Output, PanelModel, PersistedState, Prop, ShipViewModel, TrophyId,
+};
+use crate::mind::bond::{self, BondOutcome, FriendshipBond};
 use crate::mind::brain::{
-    self, Brain, BrainEvent, BrainState, FOOTSTEP_GAIN, Impulse, SLEEP_GAIN, SPONTANEOUS_GAIN,
-    lines,
+    self, Brain, BrainEvent, BrainState, FOOTSTEP_GAIN, Impulse, PetPulse, SLEEP_GAIN,
+    SPONTANEOUS_GAIN, lines,
 };
 use crate::mind::companion::{CompanionEvent, CompanionManager, FocusPhase};
 use crate::mind::content::{ContentDb, PresentedQuestion, QuestionCategory, Verdict};
@@ -47,6 +67,15 @@ const LANDING_FALLBACK_MS: u32 = 4_000;
 const HARD_LANDING_SPEED: f32 = 900.0;
 /// Re-send `ShowBubble` when Rocky's head moved more than this (px, Manhattan).
 const BUBBLE_FOLLOW_PX: i32 = 2;
+/// Rocky's first visit to a newly opened ship comes this long after it opened...
+pub const SHIP_FIRST_VISIT_MS: RangeInclusive<u32> = 8_000..=20_000;
+/// ...and later ones this far apart while it stays open (only while he roams unattended).
+pub const SHIP_VISIT_MS: RangeInclusive<u32> = 90_000..=240_000;
+/// A pet stroke counts only if the cursor moved at least this far (px) since the last
+/// counted one: rubbing, not resting.
+pub const PET_STROKE_MIN_PX: f32 = 3.0;
+/// `SetPetSparkle` levels are sent in steps of this.
+pub const SPARKLE_STEP: f32 = 0.05;
 
 /// The body interface `Pet` drives: exactly the public API of W1's [`Body`].
 pub trait PetBody {
@@ -59,6 +88,10 @@ pub trait PetBody {
     fn active_prop(&self) -> Option<Prop>;
     fn scale(&self) -> u32;
     fn mode(&self) -> AnimState;
+    /// Rocky stands on the ship's hull roof.
+    fn is_on_ship(&self) -> bool;
+    /// The open ship's roof is a floor Rocky can climb to (taskbar mode, in reach).
+    fn can_board_ship(&self) -> bool;
 }
 
 impl PetBody for Body {
@@ -89,11 +122,21 @@ impl PetBody for Body {
     fn mode(&self) -> AnimState {
         Body::mode(self)
     }
+    fn is_on_ship(&self) -> bool {
+        Body::is_on_ship(self)
+    }
+    fn can_board_ship(&self) -> bool {
+        Body::ship_roof(self).is_some()
+    }
 }
 
 /// A deterministic stand-in body for tests and headless runs: it records every command,
 /// follows drags exactly, drops to the floor of the first monitor on release (emitting
 /// `Landed`), and emits whatever events are queued in `script` on the next `step`.
+///
+/// Ship: `SetShipRect` is remembered in `ship_rect`; `ClimbToShip` shows a full ladder up to
+/// the roof (tests then script `ShipBoarded` and set `on_ship`); losing the ship while
+/// `on_ship` drops him like a release (`Landed` on the next step).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScriptedBody {
     pub monitors: Vec<Monitor>,
@@ -109,6 +152,10 @@ pub struct ScriptedBody {
     pub script: Vec<BodyEvent>,
     /// Total simulated time.
     pub elapsed_ms: u64,
+    /// The last `SetShipRect`.
+    pub ship_rect: Option<IRect>,
+    /// Standing on the ship's roof (set by tests).
+    pub on_ship: bool,
 }
 
 impl ScriptedBody {
@@ -137,6 +184,7 @@ impl PetBody for ScriptedBody {
             BodyCommand::DragStart { cursor } | BodyCommand::DragMove { cursor } => {
                 self.foot = cursor;
                 self.mode = AnimState::Dragged;
+                self.on_ship = false;
             }
             BodyCommand::DragEnd { cursor } => {
                 self.foot = cursor;
@@ -146,6 +194,30 @@ impl PetBody for ScriptedBody {
             BodyCommand::CancelStunt => {
                 self.mode = AnimState::Idle;
                 self.prop = None;
+            }
+            BodyCommand::SetShipRect(rect) => {
+                self.ship_rect = rect;
+                if rect.is_none() {
+                    if self.mode == AnimState::Climb {
+                        self.prop = None;
+                        self.mode = AnimState::Idle;
+                    }
+                    if self.on_ship {
+                        self.on_ship = false;
+                        self.mode = AnimState::Fall;
+                    }
+                }
+            }
+            BodyCommand::ClimbToShip => {
+                if let Some(r) = self.ship_rect {
+                    self.mode = AnimState::Climb;
+                    self.prop = Some(Prop::Ladder {
+                        x: self.foot.x.round() as i32,
+                        bottom_y: self.floor_y() as i32,
+                        top_y: r.top,
+                        progress: 1.0,
+                    });
+                }
             }
         }
     }
@@ -170,6 +242,12 @@ impl PetBody for ScriptedBody {
     }
     fn mode(&self) -> AnimState {
         self.mode
+    }
+    fn is_on_ship(&self) -> bool {
+        self.on_ship
+    }
+    fn can_board_ship(&self) -> bool {
+        self.ship_rect.is_some() && !self.free_roam
     }
 }
 
@@ -263,6 +341,26 @@ pub struct Pet<B = Body> {
     volume_sent: Option<f32>,
     state_dirty: bool,
     autosave_ms: u32,
+
+    // Rocky's ship, trophies and petting.
+    /// The ship window is open (`ShowShip` was sent, or the shell reported it on screen).
+    ship_open: bool,
+    /// Its screen rectangle, once the shell reported it.
+    ship_rect: Option<IRect>,
+    /// The model last sent with `ShowShip` / `UpdateShip` (while open).
+    ship_sent: Option<ShipViewModel>,
+    /// A climb onto the ship is running (in `BrainState::Stunt`), at this reaction gain.
+    ship_climb: Option<f32>,
+    /// Time until Rocky visits his open ship by himself.
+    ship_visit_ms: u32,
+    /// The ship was minimized under him: react when he lands.
+    ship_drop_pending: bool,
+    /// Favourite gifts in the content.
+    favorites_total: u32,
+    /// Where the last counted pet stroke was.
+    last_stroke: Option<Vec2>,
+    /// The `SetPetSparkle` level last sent.
+    sparkle_sent: f32,
 }
 
 impl Pet {
@@ -284,10 +382,12 @@ impl<B: PetBody> Pet<B> {
             seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xB7A1,
         );
         brain.apply_settings(&settings);
-        Self {
+        let content = ContentDb::load();
+        let favorites_total = content.gifts.iter().filter(|g| g.is_favorite).count() as u32;
+        let mut pet = Self {
             companion: CompanionManager::new(&settings),
             bond: FriendshipBond::new(state.bond.clone()),
-            content: ContentDb::load(),
+            content,
             rng: fastrand::Rng::with_seed(seed ^ 0xD1B5_4A32_D192_ED03),
             settings,
             state,
@@ -314,7 +414,21 @@ impl<B: PetBody> Pet<B> {
             volume_sent: None,
             state_dirty: false,
             autosave_ms: 0,
+            ship_open: false,
+            ship_rect: None,
+            ship_sent: None,
+            ship_climb: None,
+            ship_visit_ms: 0,
+            ship_drop_pending: false,
+            favorites_total,
+            last_stroke: None,
+            sparkle_sent: 0.0,
+        };
+        // Trophies earned before they existed (or lost from state.json) come back quietly.
+        if !pet.newly_earned_trophies().is_empty() {
+            pet.state_dirty = true;
         }
+        pet
     }
 
     pub fn settings(&self) -> &Settings {
@@ -357,6 +471,40 @@ impl<B: PetBody> Pet<B> {
     /// Rocky's window is shown (not hidden by the user or a fullscreen app).
     pub fn is_visible(&self) -> bool {
         self.has_monitors && !self.hidden_any()
+    }
+
+    /// The ship window is open (as far as the core knows).
+    pub fn is_ship_open(&self) -> bool {
+        self.ship_open
+    }
+
+    /// `(found, total)` favourite gifts, for the gift panel and the ship.
+    pub fn favorites_progress(&self) -> (u32, u32) {
+        let found = self
+            .content
+            .gifts
+            .iter()
+            .filter(|g| g.is_favorite && self.bond.has_found_favorite(&g.id))
+            .count() as u32;
+        (found, self.favorites_total)
+    }
+
+    /// What the ship window shows right now.
+    pub fn ship_model(&self) -> ShipViewModel {
+        let data = self.bond.data();
+        let (favorites_found, favorites_total) = self.favorites_progress();
+        ShipViewModel {
+            bond_title: self.bond.title().to_owned(),
+            bond_points: self.bond.points(),
+            next_tier_points: self.bond.next_tier_points(),
+            favorites_found,
+            favorites_total,
+            best_streak: data.best_streak,
+            focus_sessions: data.focus_sessions,
+            focus_label: self.companion.status_label(),
+            trophies: bond::trophy_shelf(&self.state.unlocked_trophies),
+            rocky_on_ship: self.body.is_on_ship(),
+        }
     }
 
     /// React to one input, appending the outputs to apply (in order) to `out`.
@@ -403,6 +551,12 @@ impl<B: PetBody> Pet<B> {
             Input::SettingsApplied(settings) => self.apply_settings(settings, out),
             Input::ShowRequested => self.show_requested(out),
             Input::QuitRequested => self.quit(out),
+            Input::ShipOpened { rect } => self.ship_shown(rect, true),
+            Input::ShipMoved { rect } => self.ship_shown(rect, false),
+            Input::ShipMinimized => self.ship_minimized(out),
+            Input::ShipTrophyClicked(id) => self.trophy_clicked(id, out),
+            Input::ShipCallRocky => self.call_rocky(out),
+            Input::RockyPetStroke { cursor } => self.pet_stroke(cursor, out),
         }
         if !self.quitting {
             self.sync(out);
@@ -445,6 +599,7 @@ impl<B: PetBody> Pet<B> {
         for event in brain_events {
             self.brain_event(event, out);
         }
+        self.maybe_visit_ship(dt_ms, out);
 
         self.companion.set_quiet(self.is_quiet());
         let mut companion_events = Vec::new();
@@ -565,7 +720,12 @@ impl<B: PetBody> Pet<B> {
             BodyEvent::Landed { speed }
                 if self.brain.state() == BrainState::Dragged && !self.held =>
             {
+                self.ship_drop_pending = false;
                 self.land(speed, out);
+            }
+            BodyEvent::Landed { .. } if self.ship_drop_pending => {
+                self.ship_drop_pending = false;
+                self.ship_drop(out);
             }
             BodyEvent::ClimbStarted if stunt => {
                 self.show_bubble(lines::STUNT_CLIMB, Some(2_500), out);
@@ -574,11 +734,31 @@ impl<B: PetBody> Pet<B> {
                 self.show_bubble(lines::STUNT_ZIP, Some(2_500), out);
                 self.play(Sound::Excited, 1.0, out);
             }
-            BodyEvent::StuntFinished if stunt => {
+            BodyEvent::StuntCompleted => {
+                let outcome = self.bond.record_stunt();
+                self.celebrate(outcome, out);
+            }
+            BodyEvent::StuntFinished if stunt && self.ship_climb.is_none() => {
                 self.perform(
                     Line::new(lines::STUNT_DONE, AnimState::Happy, 1.0, brain::REACT_MS),
                     out,
                 );
+            }
+            BodyEvent::ShipBoarded => {
+                if let Some(gain) = self.ship_climb.take() {
+                    let line =
+                        Line::new(lines::SHIP_BOARDED, AnimState::Happy, gain, brain::REACT_MS);
+                    self.perform(line, out);
+                    let outcome = self.bond.record_stunt();
+                    self.celebrate(outcome, out);
+                }
+            }
+            BodyEvent::ShipClimbCancelled => {
+                // The climb is over either way; only a climb still in charge hands back.
+                let was_climbing = self.ship_climb.take().is_some();
+                if was_climbing && self.brain.state() == BrainState::Stunt {
+                    self.brain.roam();
+                }
             }
             _ => {}
         }
@@ -619,9 +799,7 @@ impl<B: PetBody> Pet<B> {
                 self.state_dirty = true;
             }
             BrainEvent::Finished(BrainState::Asking) => self.close_panel(out),
-            BrainEvent::Finished(BrainState::Stunt) => {
-                self.body.command(BodyCommand::CancelStunt);
-            }
+            BrainEvent::Finished(BrainState::Stunt) => self.cancel_stunt(),
             BrainEvent::Finished(_) => {}
             BrainEvent::FellAsleep => {
                 self.close_panel(out);
@@ -738,7 +916,7 @@ impl<B: PetBody> Pet<B> {
         }
         self.brain.note_activity();
         if self.brain.state() == BrainState::Stunt {
-            self.body.command(BodyCommand::CancelStunt);
+            self.cancel_stunt();
         }
         // Whatever Rocky was doing is over; its timers must not fire mid-air.
         self.close_panel(out);
@@ -869,6 +1047,11 @@ impl<B: PetBody> Pet<B> {
             MenuCmd::Quit => self.quit(out),
             MenuCmd::TogglePause => self.toggle_pause(out),
             MenuCmd::ToggleRoamMode => {
+                if self.brain.state() == BrainState::Stunt {
+                    // The switch ends any stunt or climb (and its prop) on the spot.
+                    self.cancel_stunt();
+                    self.brain.roam();
+                }
                 self.settings.free_roam = !self.settings.free_roam;
                 self.body.set_free_roam(self.settings.free_roam);
                 out.push(Output::SaveSettings(self.settings.clone()));
@@ -898,6 +1081,7 @@ impl<B: PetBody> Pet<B> {
                     self.announce(line, out);
                 }
             }
+            MenuCmd::OpenShip => self.open_ship(out),
             MenuCmd::Pet
             | MenuCmd::AskQuestion
             | MenuCmd::GiveGift
@@ -924,15 +1108,23 @@ impl<B: PetBody> Pet<B> {
             if cmd == MenuCmd::BuildStunt {
                 return; // already building
             }
-            self.body.command(BodyCommand::CancelStunt);
+            self.cancel_stunt();
         }
         self.close_panel(out);
         match cmd {
             MenuCmd::Pet => {
-                let outcome = self.bond.record_pet();
-                let text = lines::PET[self.rng.usize(..lines::PET.len())];
-                self.perform(Line::new(text, AnimState::Happy, 1.0, brain::REACT_MS), out);
-                self.celebrate(outcome, out);
+                if self.brain.pet_menu() == Some(PetPulse::Climax) {
+                    self.pet_climax(out);
+                } else {
+                    let gain = brain::pet_chord_gain(self.brain.pet_heat());
+                    let text = lines::PET[self.rng.usize(..lines::PET.len())];
+                    self.perform(
+                        Line::new(text, AnimState::Happy, gain, brain::REACT_MS),
+                        out,
+                    );
+                    let outcome = self.bond.record_pet();
+                    self.celebrate(outcome, out);
+                }
             }
             MenuCmd::AskQuestion => self.ask_question(true, out),
             MenuCmd::GiveGift => self.offer_gifts(out),
@@ -964,7 +1156,7 @@ impl<B: PetBody> Pet<B> {
         let paused = !self.brain.is_paused();
         self.brain.set_paused(paused);
         if paused && self.brain.state() == BrainState::Stunt {
-            self.body.command(BodyCommand::CancelStunt);
+            self.cancel_stunt();
             self.brain.roam();
         }
         if paused {
@@ -996,6 +1188,11 @@ impl<B: PetBody> Pet<B> {
             out.push(Output::ApplyAutostart(new.launch_on_startup));
         }
         if new.free_roam != old.free_roam {
+            if self.brain.state() == BrainState::Stunt {
+                // Like the menu's toggle: the switch ends any stunt or climb at once.
+                self.cancel_stunt();
+                self.brain.roam();
+            }
             self.body.set_free_roam(new.free_roam);
         }
         if new.scale_override != old.scale_override {
@@ -1056,8 +1253,9 @@ impl<B: PetBody> Pet<B> {
         if gifts.is_empty() {
             return;
         }
+        let (found, total) = self.favorites_progress();
         let model = PanelModel {
-            title: lines::GIFT_PANEL_TITLE.to_owned(),
+            title: lines::gift_panel_title(found, total),
             hint: lines::GIFT_PANEL_HINT.to_owned(),
             chips: gifts
                 .iter()
@@ -1122,7 +1320,8 @@ impl<B: PetBody> Pet<B> {
         }
     }
 
-    /// Queue the bond's celebrations after the reaction that earned them.
+    /// Queue the bond's celebrations (streak, level-up, new trophies) after the reaction
+    /// that earned them.
     fn celebrate(&mut self, outcome: BondOutcome, out: &mut Vec<Output>) {
         self.state.bond = self.bond.data().clone();
         self.state_dirty = true;
@@ -1146,6 +1345,269 @@ impl<B: PetBody> Pet<B> {
                 brain::REACT_MS + 1_000,
             ));
         }
+        for id in self.newly_earned_trophies() {
+            self.queue.push_back(Line::new(
+                lines::trophy_unlocked(bond::trophy_name(id)),
+                AnimState::Excited,
+                1.0,
+                brain::REACT_MS,
+            ));
+        }
+    }
+
+    /// Mark (and persist) every trophy the bond earned that is not unlocked yet; returns
+    /// the new ones in shelf order.
+    fn newly_earned_trophies(&mut self) -> Vec<TrophyId> {
+        let new: Vec<TrophyId> = bond::earned_trophies(self.bond.data(), self.favorites_total)
+            .into_iter()
+            .filter(|id| !self.state.unlocked_trophies.contains(id))
+            .collect();
+        if !new.is_empty() {
+            self.state.unlocked_trophies.extend(&new);
+            self.state_dirty = true;
+        }
+        new
+    }
+
+    /// End a stunt or a climb onto the ship (the body drops the prop at once).
+    fn cancel_stunt(&mut self) {
+        self.ship_climb = None;
+        self.body.command(BodyCommand::CancelStunt);
+    }
+
+    // ------------------------------------------------------------ the ship -----------
+
+    fn open_ship(&mut self, out: &mut Vec<Output>) {
+        self.brain.note_activity();
+        let model = self.ship_model();
+        out.push(Output::ShowShip(model.clone()));
+        if !self.ship_open {
+            self.ship_open = true;
+            self.ship_visit_ms = self.rng.u32(SHIP_FIRST_VISIT_MS);
+        }
+        self.ship_sent = Some(model);
+    }
+
+    /// The shell reports the ship window at `rect`: `opened` (shown or restored) or moved.
+    /// A move of a ship the core thinks is closed is ignored (a minimized window moves
+    /// off-screen on Windows).
+    fn ship_shown(&mut self, rect: IRect, opened: bool) {
+        if !opened && !self.ship_open {
+            return;
+        }
+        if !self.ship_open {
+            self.ship_open = true;
+            self.ship_visit_ms = self.rng.u32(SHIP_FIRST_VISIT_MS);
+        }
+        if self.ship_rect != Some(rect) {
+            self.ship_rect = Some(rect);
+            self.body.command(BodyCommand::SetShipRect(Some(rect)));
+        }
+    }
+
+    fn ship_minimized(&mut self, out: &mut Vec<Output>) {
+        if !self.ship_open && self.ship_rect.is_none() {
+            return;
+        }
+        let was_on = self.body.is_on_ship();
+        self.ship_open = false;
+        self.ship_rect = None;
+        self.ship_sent = None;
+        self.body.command(BodyCommand::SetShipRect(None));
+        if self.ship_climb.take().is_some() && self.brain.state() == BrainState::Stunt {
+            self.brain.roam();
+        }
+        self.ship_drop_pending = was_on;
+        out.push(Output::HideShip);
+    }
+
+    /// He fell back to the taskbar because the ship was minimized under him.
+    fn ship_drop(&mut self, out: &mut Vec<Output>) {
+        let state = self.brain.state();
+        let calm = state.is_free()
+            || matches!(
+                state,
+                BrainState::Sleeping
+                    | BrainState::Reacting
+                    | BrainState::Quoting
+                    | BrainState::Greeting
+                    | BrainState::Thinking
+            );
+        if calm && !self.hidden_any() {
+            self.brain.react(AnimState::Happy, brain::DROP_REACT_MS);
+            self.show_bubble(lines::SHIP_DROP, Some(brain::DROP_REACT_MS), out);
+        }
+    }
+
+    /// "Call Rocky": climb aboard, or wave when already there.
+    fn call_rocky(&mut self, out: &mut Vec<Output>) {
+        if self.held || !self.has_monitors {
+            return;
+        }
+        self.brain.note_activity();
+        if self.user_hidden {
+            self.user_hidden = false;
+            self.sync_visibility(out);
+        }
+        if self.hidden_any() {
+            return;
+        }
+        if self.body.is_on_ship() {
+            if self.brain.state() == BrainState::Stunt {
+                self.cancel_stunt();
+            }
+            self.close_panel(out);
+            self.brain
+                .enter(BrainState::Greeting, Some(brain::GREETING_MS));
+            self.show_bubble(lines::SHIP_ALREADY_ABOARD, Some(brain::GREETING_MS), out);
+            self.play(Sound::Greeting, 1.0, out);
+        } else if self.ship_climb.is_some() {
+            self.show_bubble(lines::SHIP_ON_THE_WAY, Some(2_500), out);
+        } else if self.settings.free_roam {
+            self.show_bubble(lines::SHIP_FREE_ROAM, Some(4_000), out);
+            self.play(Sound::Curious, 1.0, out);
+        } else if self.ship_open && self.body.can_board_ship() {
+            self.start_ship_climb(1.0, out);
+        } else if self.ship_open {
+            self.show_bubble(lines::SHIP_OUT_OF_REACH, Some(4_000), out);
+            self.play(Sound::Curious, 1.0, out);
+        }
+    }
+
+    /// Head for the ship: walk under it, build a ladder and climb aboard.
+    fn start_ship_climb(&mut self, gain: f32, out: &mut Vec<Output>) {
+        if self.brain.state() == BrainState::Stunt {
+            self.cancel_stunt();
+        }
+        self.close_panel(out);
+        self.brain
+            .enter(BrainState::Stunt, Some(brain::SHIP_CLIMB_TIMEOUT_MS));
+        self.locomotion = None;
+        self.ship_climb = Some(gain);
+        self.body.command(BodyCommand::ClimbToShip);
+        let text = if gain >= 1.0 {
+            lines::SHIP_COMING
+        } else {
+            lines::SHIP_VISIT
+        };
+        self.show_bubble(text, Some(3_000), out);
+        self.play(Sound::Thinking, gain, out);
+    }
+
+    /// Now and then a roaming Rocky visits his open ship by himself (not while the human
+    /// focuses, and never in Free Roam).
+    fn maybe_visit_ship(&mut self, dt_ms: u32, out: &mut Vec<Output>) {
+        let ready = self.ship_open
+            && self.ship_rect.is_some()
+            && !self.settings.free_roam
+            && !self.hidden_any()
+            && !self.companion.is_focusing()
+            && self.brain.state() == BrainState::Roaming
+            && !self.body.is_on_ship()
+            && self.body.can_board_ship();
+        if !ready {
+            return;
+        }
+        self.ship_visit_ms = self.ship_visit_ms.saturating_sub(dt_ms);
+        if self.ship_visit_ms == 0 {
+            self.ship_visit_ms = self.rng.u32(SHIP_VISIT_MS);
+            self.start_ship_climb(SPONTANEOUS_GAIN, out);
+        }
+    }
+
+    /// A trophy alcove was clicked: Rocky's proud quote and a happy chord (a wave from the
+    /// taskbar if he is not aboard), or a curious hint for a locked one.
+    fn trophy_clicked(&mut self, id: TrophyId, out: &mut Vec<Output>) {
+        if self.held || !self.has_monitors {
+            return;
+        }
+        self.brain.note_activity();
+        if self.user_hidden {
+            self.user_hidden = false;
+            self.sync_visibility(out);
+        }
+        if self.hidden_any() {
+            return;
+        }
+        let ms = brain::REACT_MS + 1_000;
+        let (text, emotion, sound) = if self.state.unlocked_trophies.contains(&id) {
+            let emotion = if self.body.is_on_ship() {
+                AnimState::Happy
+            } else {
+                AnimState::Greeting
+            };
+            (bond::trophy_quote(id).to_owned(), emotion, Sound::Happy)
+        } else {
+            let hint = lines::trophy_locked(bond::trophy_hint(id));
+            (hint, AnimState::Curious, Sound::Curious)
+        };
+        if self.brain.state() != BrainState::Stunt {
+            // Mid-stunt or mid-climb he answers without letting go.
+            self.close_panel(out);
+            self.brain.react(emotion, ms);
+        }
+        self.show_bubble(text, Some(ms - 500), out);
+        self.play(sound, 1.0, out);
+    }
+
+    // ------------------------------------------------------------ petting ------------
+
+    /// The cursor rubbed across Rocky.
+    fn pet_stroke(&mut self, cursor: Vec2, out: &mut Vec<Output>) {
+        if self.held || !self.has_monitors || self.hidden_any() || !cursor.is_finite() {
+            return;
+        }
+        let pettable = matches!(
+            self.brain.state(),
+            BrainState::Roaming
+                | BrainState::Idle
+                | BrainState::Reacting
+                | BrainState::Quoting
+                | BrainState::Greeting
+                | BrainState::Thinking
+                | BrainState::Sleeping
+        );
+        if !pettable || !self.brain.stroke_ready() {
+            return;
+        }
+        if self
+            .last_stroke
+            .is_some_and(|last| last.distance(cursor) < PET_STROKE_MIN_PX)
+        {
+            return;
+        }
+        self.last_stroke = Some(cursor);
+        self.brain.note_activity();
+        match self.brain.pet_stroke() {
+            Some(PetPulse::Climax) => self.pet_climax(out),
+            Some(PetPulse::Warm { step: 1, gain }) => {
+                let text = lines::PET[self.rng.usize(..lines::PET.len())];
+                self.perform(
+                    Line::new(text, AnimState::Happy, gain, brain::REACT_MS),
+                    out,
+                );
+            }
+            Some(PetPulse::Warm { gain, .. }) => {
+                // The swell: clap on, a little louder each step.
+                self.brain.react(AnimState::Happy, brain::REACT_MS);
+                self.play(Sound::Happy, gain, out);
+            }
+            None => {}
+        }
+    }
+
+    /// The petting climax: a big excited reaction and the pet's bond credit (cooldown
+    /// permitting).
+    fn pet_climax(&mut self, out: &mut Vec<Output>) {
+        let line = Line::new(
+            lines::PET_CLIMAX,
+            AnimState::Excited,
+            brain::PET_CLIMAX_GAIN,
+            brain::REACT_MS + brain::PET_GLOW_HOLD_MS,
+        );
+        self.perform(line, out);
+        let outcome = self.bond.record_pet();
+        self.celebrate(outcome, out);
     }
 
     fn play_queue(&mut self, out: &mut Vec<Output>) {
@@ -1247,7 +1709,7 @@ impl<B: PetBody> Pet<B> {
                 self.body.command(BodyCommand::DragEnd { cursor: foot });
             }
             if self.brain.state() == BrainState::Stunt {
-                self.body.command(BodyCommand::CancelStunt);
+                self.cancel_stunt();
             }
             self.landing_ms = None;
             self.close_panel(out);
@@ -1325,10 +1787,30 @@ impl<B: PetBody> Pet<B> {
         }
     }
 
-    /// Send what changed since the shell was last told: body mode, volume, tray, timer
-    /// rate, and a `SaveState` when something worth keeping changed.
+    /// Send what changed since the shell was last told: body mode, the prop, volume, tray,
+    /// timer rate, the petting sparkle, the open ship, and a `SaveState` when something
+    /// worth keeping changed.
     fn sync(&mut self, out: &mut Vec<Output>) {
         self.sync_body();
+        // Whatever ended a stunt or a climb (a drag, a nap, a hidden Rocky, Free Roam, the
+        // ship going away) takes its prop down in the same breath.
+        self.sync_prop(out);
+        let sparkle = if self.hidden_any() {
+            0.0
+        } else {
+            quantize_sparkle(self.brain.pet_sparkle())
+        };
+        if sparkle != self.sparkle_sent {
+            out.push(Output::SetPetSparkle(sparkle));
+            self.sparkle_sent = sparkle;
+        }
+        if self.ship_open {
+            let model = self.ship_model();
+            if self.ship_sent.as_ref() != Some(&model) {
+                out.push(Output::UpdateShip(model.clone()));
+                self.ship_sent = Some(model);
+            }
+        }
         if self.started {
             let volume = self.settings.effective_volume();
             if self.volume_sent != Some(volume) {
@@ -1354,10 +1836,17 @@ impl<B: PetBody> Pet<B> {
     }
 }
 
+/// `level` rounded to [`SPARKLE_STEP`] and clamped into 0.0..=1.0.
+fn quantize_sparkle(level: f32) -> f32 {
+    if !level.is_finite() || level <= 0.0 {
+        return 0.0;
+    }
+    ((level / SPARKLE_STEP).round() * SPARKLE_STEP).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geom::IRect;
 
     fn monitor() -> Monitor {
         Monitor::with_bottom_taskbar(IRect::from_xywh(0, 0, 1920, 1080), 48, 96)
@@ -1417,6 +1906,16 @@ mod tests {
             run(&mut pet, Input::RockyClick).is_empty(),
             "nothing after Exit"
         );
+    }
+
+    #[test]
+    fn sparkle_levels_are_quantized() {
+        assert_eq!(quantize_sparkle(0.0), 0.0);
+        assert_eq!(quantize_sparkle(-1.0), 0.0);
+        assert_eq!(quantize_sparkle(f32::NAN), 0.0);
+        assert_eq!(quantize_sparkle(2.0), 1.0);
+        assert!((quantize_sparkle(0.28) - 0.30).abs() < 1e-6);
+        assert!((quantize_sparkle(0.84) - 0.85).abs() < 1e-6);
     }
 
     #[test]

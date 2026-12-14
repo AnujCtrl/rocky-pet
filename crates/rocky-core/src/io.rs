@@ -22,11 +22,11 @@
 //!   The shell writes them atomically under `%APPDATA%\RockyPet\` and may debounce them.
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::anim::{AnimKey, Sound};
-use crate::geom::{IVec2, Monitor, Vec2};
+use crate::geom::{IRect, IVec2, Monitor, Vec2};
 use crate::settings::Settings;
 
 /// Everything the shell tells the core.
@@ -74,6 +74,23 @@ pub enum Input {
     /// Windows is shutting down or the shell wants to exit; the core answers with its final
     /// `SaveState`/`SaveSettings` and `Exit`.
     QuitRequested,
+    /// Rocky's ship *Blip-A* (the app window) is on screen at `rect` (screen px): sent after
+    /// the shell showed it for [`Output::ShowShip`], or when the user restored it from the
+    /// tray. Its top edge becomes a hull roof Rocky can stand and walk on.
+    ShipOpened { rect: IRect },
+    /// The ship window moved or was resized; a Rocky perched on the hull rides along.
+    ShipMoved { rect: IRect },
+    /// The ship was minimized or closed to the tray (its `[–]` / `[×]` buttons): the hull
+    /// roof is gone, so a perched Rocky falls back to the taskbar.
+    ShipMinimized,
+    /// A trophy alcove on the ship's shelf was clicked (locked or not).
+    ShipTrophyClicked(TrophyId),
+    /// The ship's `[Call Rocky]` button: Rocky climbs a Xenonite ladder onto the hull (or
+    /// waves if he is already aboard).
+    ShipCallRocky,
+    /// The cursor rubbed across Rocky (hover-petting) at `cursor`. Send it on every mouse
+    /// move over his opaque pixels; the core throttles it.
+    RockyPetStroke { cursor: Vec2 },
 }
 
 /// Menu items shared by the tray menu and Rocky's right-click menu.
@@ -94,10 +111,13 @@ pub enum MenuCmd {
     OpenSettings,
     ToggleHide,
     Quit,
+    /// "Open Blip-A Ship": show (or focus) Rocky's ship window. Appended last so every older
+    /// menu id stays the same.
+    OpenShip,
 }
 
 impl MenuCmd {
-    pub const ALL: [MenuCmd; 13] = [
+    pub const ALL: [MenuCmd; 14] = [
         Self::Pet,
         Self::AskQuestion,
         Self::GiveGift,
@@ -111,6 +131,7 @@ impl MenuCmd {
         Self::OpenSettings,
         Self::ToggleHide,
         Self::Quit,
+        Self::OpenShip,
     ];
 
     /// A stable, non-zero Win32 menu item id (`1 + position in ALL`).
@@ -189,6 +210,18 @@ pub enum Output {
     SetTimerHz(u32),
     /// Destroy every window and leave the message loop.
     Exit,
+    /// Show (restore from the tray, or focus) Rocky's ship window with this content; the
+    /// shell answers with [`Input::ShipOpened`] once it is on screen.
+    ShowShip(ShipViewModel),
+    /// New content for the open ship window (sent only while it is open, on change).
+    UpdateShip(ShipViewModel),
+    /// Minimize the ship window to the tray. Sent whenever the core considers the ship
+    /// closed, including right after [`Input::ShipMinimized`]: handle it idempotently and do
+    /// not answer it with another `ShipMinimized`.
+    HideShip,
+    /// Warm-petting sparkles around Rocky: 0.0 = off, up to 1.0 = most. Pass it to
+    /// `gfx::sprites::render_rocky_fx`; sent on change only.
+    SetPetSparkle(f32),
 }
 
 /// The question / gift panel (rendered by `gfx::PanelView`).
@@ -249,6 +282,90 @@ impl Prop {
     }
 }
 
+/// The collectible trophies on the shelf of Rocky's ship *Blip-A*. They unlock once, never
+/// lock again, and are persisted in [`PersistedState::unlocked_trophies`] by their
+/// snake_case name (`"astrophage_vial"`, ...). The rules and texts live in `mind::bond`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrophyId {
+    /// A glowing red-amber vial of Astrophage: the first favourite gift.
+    AstrophageVial,
+    /// A faceted Xenonite crystal: "Question Friend", or the first Xenonite stunt.
+    XenonitePrism,
+    /// Rocky's tape measure: the tape-measure gift, or three trivia answers in a row.
+    TapeMeasure,
+    /// A tiny model of the *Hail Mary*: "Lab Partner", or the first focus sprint.
+    HailMaryModel,
+    /// "Best Human", or the friendship-badge gift.
+    FriendshipBadge,
+    /// "Fist My Bump!", or all favourite gifts found.
+    EridianStarChart,
+}
+
+impl TrophyId {
+    /// Shelf order: left to right, top row first.
+    pub const ALL: [TrophyId; 6] = [
+        Self::AstrophageVial,
+        Self::XenonitePrism,
+        Self::TapeMeasure,
+        Self::HailMaryModel,
+        Self::FriendshipBadge,
+        Self::EridianStarChart,
+    ];
+
+    /// Position in [`TrophyId::ALL`].
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// One shelf alcove of the ship window.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrophyInfo {
+    pub id: TrophyId,
+    /// e.g. "Xenonite Prism".
+    pub name: String,
+    /// How to earn it, shown while it is locked.
+    pub unlock_hint: String,
+    /// What Rocky proudly says about it once it is unlocked.
+    pub rocky_quote: String,
+    pub unlocked: bool,
+}
+
+/// Everything the ship window (`gfx::ship::ShipView`) shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ShipViewModel {
+    /// The bond tier title, e.g. "Lab Partner".
+    pub bond_title: String,
+    pub bond_points: u32,
+    /// The point total at which the next tier starts (`None` at the top tier). The bar
+    /// shows progress from the current tier's start (`mind::bond::TIERS`) to this.
+    pub next_tier_points: Option<u32>,
+    pub favorites_found: u32,
+    pub favorites_total: u32,
+    pub best_streak: u32,
+    pub focus_sessions: u32,
+    /// The running session's countdown, e.g. "Focus 18:42" / "Break 04:15"; empty when
+    /// no session runs (the ship then shows `focus_sessions`).
+    pub focus_label: String,
+    /// Every trophy, in [`TrophyId::ALL`] order.
+    pub trophies: Vec<TrophyInfo>,
+    /// Rocky is standing on the ship's hull roof.
+    pub rocky_on_ship: bool,
+}
+
+impl ShipViewModel {
+    /// How many trophies are unlocked.
+    pub fn unlocked_count(&self) -> usize {
+        self.trophies.iter().filter(|t| t.unlocked).count()
+    }
+
+    /// The shelf entry for `id`, if the model has it.
+    pub fn trophy(&self, id: TrophyId) -> Option<&TrophyInfo> {
+        self.trophies.iter().find(|t| t.id == id)
+    }
+}
+
 /// Everything the core remembers between runs (`state.json`).
 /// Missing or invalid fields fall back to their defaults.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -263,6 +380,10 @@ pub struct PersistedState {
     pub recent_quotes: Vec<usize>,
     /// Unix seconds of the last tick before the previous exit (0 = never).
     pub last_seen_epoch_s: u64,
+    /// Trophies on Blip-A's shelf, in unlock order. Missing in older files (empty), and
+    /// names this version does not know are skipped instead of failing the whole list.
+    #[serde(default, deserialize_with = "lenient_trophies")]
+    pub unlocked_trophies: Vec<TrophyId>,
 }
 
 impl Default for PersistedState {
@@ -273,8 +394,24 @@ impl Default for PersistedState {
             recent_questions: Vec::new(),
             recent_quotes: Vec::new(),
             last_seen_epoch_s: 0,
+            unlocked_trophies: Vec::new(),
         }
     }
+}
+
+/// `unlocked_trophies`: keep every known trophy name once, in order; skip unknown names
+/// (a newer version's trophies) rather than rejecting the list.
+fn lenient_trophies<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<TrophyId>, D::Error> {
+    let raw = Vec::<Value>::deserialize(de)?;
+    let mut out = Vec::with_capacity(raw.len());
+    for v in raw {
+        if let Ok(id) = serde_json::from_value::<TrophyId>(v)
+            && !out.contains(&id)
+        {
+            out.push(id);
+        }
+    }
+    Ok(out)
 }
 
 impl PersistedState {
@@ -302,6 +439,9 @@ pub struct BondData {
     pub best_streak: u32,
     pub pets_count: u32,
     pub focus_sessions: u32,
+    /// Xenonite stunts ridden to the end (zipline or ladder onto the ship); missing in
+    /// older files.
+    pub stunts_completed: u32,
 }
 
 /// Pretty JSON (2-space indent, trailing newline) for `settings.json` / `state.json`.
@@ -373,6 +513,113 @@ mod tests {
         }
         assert_eq!(MenuCmd::from_id(0), None);
         assert_eq!(MenuCmd::from_id(MenuCmd::ALL.len() as u16 + 1), None);
+    }
+
+    #[test]
+    fn open_ship_is_menu_command_fourteen() {
+        assert_eq!(MenuCmd::ALL.len(), 14);
+        assert_eq!(MenuCmd::OpenShip.id(), 14);
+        assert_eq!(MenuCmd::from_id(14), Some(MenuCmd::OpenShip));
+        // Appending kept every older id where it was.
+        assert_eq!(MenuCmd::Quit.id(), 13);
+    }
+
+    #[test]
+    fn trophies_have_stable_snake_case_names() {
+        let names: Vec<String> = TrophyId::ALL
+            .iter()
+            .map(|t| serde_json::to_string(t).unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "\"astrophage_vial\"",
+                "\"xenonite_prism\"",
+                "\"tape_measure\"",
+                "\"hail_mary_model\"",
+                "\"friendship_badge\"",
+                "\"eridian_star_chart\"",
+            ]
+        );
+        for (i, t) in TrophyId::ALL.into_iter().enumerate() {
+            assert_eq!(t.index(), i);
+        }
+    }
+
+    #[test]
+    fn unlocked_trophies_round_trip() {
+        let s = PersistedState {
+            first_run: false,
+            unlocked_trophies: vec![TrophyId::TapeMeasure, TrophyId::AstrophageVial],
+            bond: BondData {
+                stunts_completed: 2,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let json = s.to_json_pretty();
+        assert!(json.contains("\"unlocked_trophies\""), "{json}");
+        assert_eq!(PersistedState::from_json_lossy(&json), s);
+    }
+
+    #[test]
+    fn older_state_files_load_without_trophies_or_stunts() {
+        let json = r#"{"first_run": false, "bond": {"points": 42, "pets_count": 3}}"#;
+        let s = PersistedState::from_json_lossy(json);
+        assert!(!s.first_run);
+        assert_eq!(s.bond.points, 42);
+        assert_eq!(s.bond.stunts_completed, 0);
+        assert!(s.unlocked_trophies.is_empty());
+    }
+
+    #[test]
+    fn unknown_or_repeated_trophy_names_are_skipped_not_fatal() {
+        let json = r#"{
+            "first_run": false,
+            "bond": {"points": 7},
+            "unlocked_trophies": ["xenonite_prism", "golden_wrench", 3, "xenonite_prism",
+                                  "eridian_star_chart"]
+        }"#;
+        let s = PersistedState::from_json_lossy(json);
+        assert_eq!(
+            s.unlocked_trophies,
+            [TrophyId::XenonitePrism, TrophyId::EridianStarChart]
+        );
+        assert_eq!(s.bond.points, 7, "the rest of the file survives");
+        // Not a list at all: only that field falls back.
+        let s =
+            PersistedState::from_json_lossy(r#"{"first_run": false, "unlocked_trophies": "all"}"#);
+        assert!(s.unlocked_trophies.is_empty());
+        assert!(!s.first_run);
+    }
+
+    #[test]
+    fn ship_model_helpers() {
+        let m = ShipViewModel {
+            trophies: vec![
+                TrophyInfo {
+                    id: TrophyId::TapeMeasure,
+                    name: "Tape Measure".to_owned(),
+                    unlock_hint: String::new(),
+                    rocky_quote: String::new(),
+                    unlocked: true,
+                },
+                TrophyInfo {
+                    id: TrophyId::XenonitePrism,
+                    name: "Xenonite Prism".to_owned(),
+                    unlock_hint: String::new(),
+                    rocky_quote: String::new(),
+                    unlocked: false,
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(m.unlocked_count(), 1);
+        assert_eq!(
+            m.trophy(TrophyId::XenonitePrism).unwrap().name,
+            "Xenonite Prism"
+        );
+        assert!(m.trophy(TrophyId::HailMaryModel).is_none());
     }
 
     #[test]

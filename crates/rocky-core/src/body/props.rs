@@ -12,6 +12,11 @@
 //!    monitor, sagging like a parabola ([`cable_point`]); he hangs from it by his claws,
 //!    speeds up under gravity and lets go above the floor at the far end, where the body's
 //!    ordinary gravity takes over (fall, land, micro-bounce).
+//!
+//! Climbing onto the ship ([`ShipClimbRun`]) reuses the ladder: Rocky walks under the hull
+//! (**Approach**, driven by the body's floor walker), builds a ladder from the floor up to
+//! the hull roof (**Build**) and climbs it (**Climb**); on arrival the ladder is cleared
+//! and he stands on the roof.
 
 use std::ops::RangeInclusive;
 
@@ -339,6 +344,145 @@ impl StuntRun {
     }
 }
 
+// --------------------------------------------------------------------------------------
+// Climbing onto the ship
+// --------------------------------------------------------------------------------------
+
+/// How long building the ladder up to the ship takes.
+pub const SHIP_BUILD_MS: u32 = 1_200;
+/// The ladder stands, and a wandering Rocky turns, this far inside the hull's ends (1x px).
+pub const SHIP_EDGE_1X: f32 = 12.0;
+/// The hull roof must be at least this far above the floor for a ladder (1x px).
+pub const MIN_SHIP_CLIMB_1X: f32 = 12.0;
+
+/// Which part of a climb onto the ship is running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShipClimbStage {
+    /// Walking along the floor to the ladder's column (no prop yet).
+    Approach,
+    Build,
+    Climb,
+}
+
+/// What one [`ShipClimbRun::advance`] substep did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShipClimbStep {
+    Continue,
+    /// The ladder is built; he starts climbing.
+    ClimbStarted,
+    /// His feet reached the hull roof.
+    Arrived,
+}
+
+/// A climb from the floor onto the ship's hull roof.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShipClimbRun {
+    /// The ladder's column (where he builds and climbs).
+    pub ladder_x: i32,
+    /// The floor at the ladder's foot.
+    pub bottom_y: i32,
+    /// The hull roof: where his feet end up.
+    pub top_y: i32,
+    stage: ShipClimbStage,
+    /// Substeps spent building.
+    built: u32,
+    /// Pixels climbed.
+    climbed: f32,
+}
+
+impl ShipClimbRun {
+    /// A climb that first walks to `ladder_x` on the floor at `bottom_y`.
+    pub fn new(ladder_x: i32, bottom_y: i32, top_y: i32) -> Self {
+        Self {
+            ladder_x,
+            bottom_y,
+            top_y,
+            stage: ShipClimbStage::Approach,
+            built: 0,
+            climbed: 0.0,
+        }
+    }
+
+    pub fn stage(&self) -> ShipClimbStage {
+        self.stage
+    }
+
+    /// He reached the ladder's column, standing on the floor at `floor_y`: start building.
+    pub fn start_build(&mut self, floor_y: i32) {
+        self.bottom_y = floor_y;
+        self.stage = ShipClimbStage::Build;
+        self.built = 0;
+        self.climbed = 0.0;
+    }
+
+    /// The ladder (growing while building, complete while climbing); none while walking.
+    pub fn prop(&self) -> Option<Prop> {
+        let ladder = |progress: f32| Prop::Ladder {
+            x: self.ladder_x,
+            bottom_y: self.bottom_y,
+            top_y: self.top_y,
+            progress: progress.clamp(0.0, 1.0),
+        };
+        match self.stage {
+            ShipClimbStage::Approach => None,
+            ShipClimbStage::Build => {
+                Some(ladder(self.built as f32 / substeps(SHIP_BUILD_MS) as f32))
+            }
+            ShipClimbStage::Climb => Some(ladder(1.0)),
+        }
+    }
+
+    /// His foot anchor while building or climbing (`None` while walking: the body moves him).
+    pub fn foot(&self) -> Option<Vec2> {
+        let x = self.ladder_x as f32;
+        match self.stage {
+            ShipClimbStage::Approach => None,
+            ShipClimbStage::Build => Some(Vec2::new(x, self.bottom_y as f32)),
+            ShipClimbStage::Climb => Some(Vec2::new(x, self.bottom_y as f32 - self.climbed)),
+        }
+    }
+
+    /// The locomotion pose: walking, standing while building, then climbing.
+    pub fn mode(&self) -> AnimState {
+        match self.stage {
+            ShipClimbStage::Approach => AnimState::Run,
+            ShipClimbStage::Build => AnimState::Idle,
+            ShipClimbStage::Climb => AnimState::Climb,
+        }
+    }
+
+    /// Facing while climbing: away from the viewer, on the side he was facing.
+    pub fn climb_facing(facing: Direction) -> Direction {
+        if facing.faces_right() {
+            Direction::NE
+        } else {
+            Direction::NW
+        }
+    }
+
+    /// Advance one physics substep at sprite scale `scale` (nothing while approaching).
+    pub fn advance(&mut self, scale: f32) -> ShipClimbStep {
+        match self.stage {
+            ShipClimbStage::Approach => {}
+            ShipClimbStage::Build => {
+                self.built += 1;
+                if self.built >= substeps(SHIP_BUILD_MS) {
+                    self.stage = ShipClimbStage::Climb;
+                    return ShipClimbStep::ClimbStarted;
+                }
+            }
+            ShipClimbStage::Climb => {
+                let height = (self.bottom_y - self.top_y).max(0) as f32;
+                self.climbed = (self.climbed + CLIMB_SPEED_1X * scale * DT).min(height);
+                if self.climbed >= height {
+                    return ShipClimbStep::Arrived;
+                }
+            }
+        }
+        ShipClimbStep::Continue
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,6 +676,52 @@ mod tests {
         let seconds = (n + 1) as f32 / 240.0;
         let expected = (p.bottom_y - p.top_y) as f32 / (CLIMB_SPEED_1X * 2.0);
         assert!((seconds - expected).abs() < 0.01, "{seconds} vs {expected}");
+    }
+
+    #[test]
+    fn ship_climb_builds_then_climbs_to_the_roof() {
+        let mut run = ShipClimbRun::new(700, 1032, 600);
+        assert_eq!(run.prop(), None, "no ladder while walking over");
+        assert_eq!(run.foot(), None);
+        assert_eq!(run.mode(), AnimState::Run);
+        assert_eq!(run.advance(2.0), ShipClimbStep::Continue);
+        run.start_build(1032);
+        assert_eq!(run.foot(), Some(Vec2::new(700.0, 1032.0)));
+        let mut last = -1.0;
+        let mut steps = 0;
+        loop {
+            steps += 1;
+            match run.advance(2.0) {
+                ShipClimbStep::Continue => {
+                    let p = run.prop().unwrap().progress();
+                    assert!(p > last);
+                    last = p;
+                }
+                ShipClimbStep::ClimbStarted => break,
+                ShipClimbStep::Arrived => panic!("arrived while building"),
+            }
+        }
+        assert_eq!(steps, substeps(SHIP_BUILD_MS));
+        assert_eq!(
+            run.prop(),
+            Some(Prop::Ladder {
+                x: 700,
+                bottom_y: 1032,
+                top_y: 600,
+                progress: 1.0
+            })
+        );
+        let mut n = 0;
+        while run.advance(2.0) != ShipClimbStep::Arrived {
+            n += 1;
+            assert_eq!(run.mode(), AnimState::Climb);
+        }
+        let seconds = (n + 1) as f32 / 240.0;
+        let expected = 432.0 / (CLIMB_SPEED_1X * 2.0);
+        assert!((seconds - expected).abs() < 0.01, "{seconds} vs {expected}");
+        assert_eq!(run.foot(), Some(Vec2::new(700.0, 600.0)));
+        assert_eq!(ShipClimbRun::climb_facing(Direction::SE), Direction::NE);
+        assert_eq!(ShipClimbRun::climb_facing(Direction::SW), Direction::NW);
     }
 
     #[test]

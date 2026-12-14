@@ -116,6 +116,7 @@ pub fn entries(state: &TrayState, free_roam: bool) -> Vec<Entry> {
             checked: false,
             default: true,
         },
+        item(MenuCmd::OpenShip, "Open Blip-A Ship", false),
         item(MenuCmd::OpenSettings, "Settings\u{2026}", false),
         Entry::Separator,
         item(MenuCmd::Quit, "Quit", false),

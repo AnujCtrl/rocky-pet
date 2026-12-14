@@ -4,8 +4,15 @@
 //! and nothing is taken for a wrong answer, a dismissed question or a missed reminder.
 //! Five Eridian-flavoured tiers ([`TIERS`]) give the tray its title; crossing one makes
 //! Rocky celebrate ([`FriendshipBond::level_up_message`]).
+//!
+//! # Trophies
+//! The six collectibles on the shelf of Rocky's ship *Blip-A* ([`TrophyId`]) are earned
+//! from these same counters by [`trophy_earned`], a pure function: `Pet` re-checks it after
+//! every bond-changing moment and persists what unlocked, but the list can always be
+//! rebuilt from [`BondData`] (so a lost or newer-version `unlocked_trophies` heals itself).
+//! Like points, trophies never lock again.
 
-use crate::io::BondData;
+use crate::io::{BondData, TrophyId, TrophyInfo};
 
 /// `(minimum points, title)` per level; level 1 is the first entry.
 pub const TIERS: [(u32, &str); 5] = [
@@ -87,6 +94,11 @@ impl FriendshipBond {
     /// The tray line, e.g. "Lab Partner (Lv 3)".
     pub fn tray_title(&self) -> String {
         format!("{} (Lv {})", self.title(), self.level())
+    }
+
+    /// The point total at which the next tier starts, or `None` at the top.
+    pub fn next_tier_points(&self) -> Option<u32> {
+        TIERS.get(self.level() as usize).map(|&(min, _)| min)
     }
 
     /// Points needed for the next tier, or `None` at the top.
@@ -173,6 +185,13 @@ impl FriendshipBond {
         self.outcome(FOCUS_SESSION_POINTS)
     }
 
+    /// A Xenonite stunt was ridden to the end (the zipline, or the ladder onto the ship).
+    /// It earns no points (watching is not work); it counts towards the Xenonite Prism.
+    pub fn record_stunt(&mut self) -> BondOutcome {
+        self.data.stunts_completed = self.data.stunts_completed.saturating_add(1);
+        self.outcome(0)
+    }
+
     fn outcome(&mut self, points: u32) -> BondOutcome {
         BondOutcome {
             points,
@@ -192,6 +211,101 @@ impl FriendshipBond {
             _ => format!("Bond up! You are now Rocky's {title}! Good good good!"),
         }
     }
+}
+
+/// The level of the "Question Friend" tier.
+pub const QUESTION_FRIEND_LEVEL: u32 = 2;
+/// The level of the "Lab Partner" tier.
+pub const LAB_PARTNER_LEVEL: u32 = 3;
+/// The level of the "Best Human" tier.
+pub const BEST_HUMAN_LEVEL: u32 = 4;
+
+/// Gift ids (content.json) that unlock trophies when first given as favourites.
+pub const ASTROPHAGE_GIFT: &str = "astrophage";
+pub const TAPE_MEASURE_GIFT: &str = "tape_measure";
+pub const FRIENDSHIP_BADGE_GIFT: &str = "friendship_badge";
+
+/// Has `data` earned trophy `id`? `favorites_total` is how many favourite gifts the
+/// content has (all of them found unlocks the star chart; 0 never does).
+pub fn trophy_earned(id: TrophyId, data: &BondData, favorites_total: u32) -> bool {
+    let level = level_for(data.points);
+    let found = |gift: &str| data.favorite_gifts_found.iter().any(|g| g == gift);
+    let found_count = data.favorite_gifts_found.len() as u32;
+    match id {
+        TrophyId::AstrophageVial => found(ASTROPHAGE_GIFT) || found_count >= 1,
+        TrophyId::XenonitePrism => level >= QUESTION_FRIEND_LEVEL || data.stunts_completed >= 1,
+        TrophyId::TapeMeasure => found(TAPE_MEASURE_GIFT) || data.best_streak >= STREAK_LENGTH,
+        TrophyId::HailMaryModel => level >= LAB_PARTNER_LEVEL || data.focus_sessions >= 1,
+        TrophyId::FriendshipBadge => level >= BEST_HUMAN_LEVEL || found(FRIENDSHIP_BADGE_GIFT),
+        TrophyId::EridianStarChart => {
+            level >= MAX_LEVEL || (favorites_total > 0 && found_count >= favorites_total)
+        }
+    }
+}
+
+/// Every trophy `data` has earned, in shelf order.
+pub fn earned_trophies(data: &BondData, favorites_total: u32) -> Vec<TrophyId> {
+    TrophyId::ALL
+        .into_iter()
+        .filter(|&id| trophy_earned(id, data, favorites_total))
+        .collect()
+}
+
+/// The trophy's name on the shelf.
+pub const fn trophy_name(id: TrophyId) -> &'static str {
+    match id {
+        TrophyId::AstrophageVial => "Astrophage Vial",
+        TrophyId::XenonitePrism => "Xenonite Prism",
+        TrophyId::TapeMeasure => "Tape Measure",
+        TrophyId::HailMaryModel => "Hail Mary Model",
+        TrophyId::FriendshipBadge => "Friendship Badge",
+        TrophyId::EridianStarChart => "Eridian Star Chart",
+    }
+}
+
+/// How to earn the trophy (shown while it is locked).
+pub const fn trophy_hint(id: TrophyId) -> &'static str {
+    match id {
+        TrophyId::AstrophageVial => "Find one of Rocky's favorite gifts",
+        TrophyId::XenonitePrism => "Reach Question Friend, or watch a Xenonite stunt",
+        TrophyId::TapeMeasure => "Gift a tape measure, or get 3 trivia right in a row",
+        TrophyId::HailMaryModel => "Reach Lab Partner, or finish a focus sprint",
+        TrophyId::FriendshipBadge => "Reach Best Human, or gift a friendship badge",
+        TrophyId::EridianStarChart => "Reach Fist My Bump!, or find all 4 favorite gifts",
+    }
+}
+
+/// Rocky's proud line about an unlocked trophy.
+pub const fn trophy_quote(id: TrophyId) -> &'static str {
+    match id {
+        TrophyId::AstrophageVial => {
+            "Astrophage! Tiny star-eater. Rocky keep it safe in jar. Very safe!"
+        }
+        TrophyId::XenonitePrism => "Xenonite! Strongest stuff. Rocky make anything from it. Amaze!",
+        TrophyId::TapeMeasure => "Tape measure! Rocky measure everything twice. Good good good!",
+        TrophyId::HailMaryModel => "Hail Mary! Your ship. Rocky make tiny copy. Is perfect!",
+        TrophyId::FriendshipBadge => "Friendship badge! You and Rocky, team. Fist my bump!",
+        TrophyId::EridianStarChart => "Star chart! Erid, Tau Ceti, Earth. All friends now. Amaze!",
+    }
+}
+
+/// The shelf entry for `id`.
+pub fn trophy_info(id: TrophyId, unlocked: bool) -> TrophyInfo {
+    TrophyInfo {
+        id,
+        name: trophy_name(id).to_owned(),
+        unlock_hint: trophy_hint(id).to_owned(),
+        rocky_quote: trophy_quote(id).to_owned(),
+        unlocked,
+    }
+}
+
+/// The whole shelf, in [`TrophyId::ALL`] order, with `unlocked` marked.
+pub fn trophy_shelf(unlocked: &[TrophyId]) -> Vec<TrophyInfo> {
+    TrophyId::ALL
+        .into_iter()
+        .map(|id| trophy_info(id, unlocked.contains(&id)))
+        .collect()
 }
 
 /// The level for a point total (1-based).
@@ -215,6 +329,153 @@ mod tests {
         assert!(TIERS.windows(2).all(|w| w[0].0 < w[1].0));
         assert_eq!(level_for(0), 1);
         assert_eq!(level_for(u32::MAX), MAX_LEVEL);
+    }
+
+    #[test]
+    fn tier_level_constants_match_the_titles() {
+        assert_eq!(title_for_level(QUESTION_FRIEND_LEVEL), "Question Friend");
+        assert_eq!(title_for_level(LAB_PARTNER_LEVEL), "Lab Partner");
+        assert_eq!(title_for_level(BEST_HUMAN_LEVEL), "Best Human");
+        assert_eq!(title_for_level(MAX_LEVEL), "Fist My Bump!");
+    }
+
+    #[test]
+    fn a_fresh_bond_has_no_trophies_and_tiers_alone_earn_four() {
+        assert!(earned_trophies(&BondData::default(), 4).is_empty());
+        let top = BondData {
+            points: TIERS[TIERS.len() - 1].0,
+            ..Default::default()
+        };
+        // The vial and the tape measure have no tier route: gifts or a streak only.
+        assert_eq!(
+            earned_trophies(&top, 4),
+            vec![
+                TrophyId::XenonitePrism,
+                TrophyId::HailMaryModel,
+                TrophyId::FriendshipBadge,
+                TrophyId::EridianStarChart,
+            ]
+        );
+        let everything = BondData {
+            best_streak: STREAK_LENGTH,
+            favorite_gifts_found: vec![ASTROPHAGE_GIFT.to_owned()],
+            ..top
+        };
+        assert_eq!(earned_trophies(&everything, 4), TrophyId::ALL.to_vec());
+    }
+
+    #[test]
+    fn each_trophy_unlocks_by_either_route() {
+        let earned = |data: &BondData, id| trophy_earned(id, data, 4);
+        let at_level = |level: u32| BondData {
+            points: TIERS[level as usize - 1].0,
+            ..Default::default()
+        };
+        let gifts = |ids: &[&str]| BondData {
+            favorite_gifts_found: ids.iter().map(|s| (*s).to_owned()).collect(),
+            ..Default::default()
+        };
+        // Astrophage Vial: the astrophage gift, or any first favourite.
+        assert!(earned(&gifts(&[ASTROPHAGE_GIFT]), TrophyId::AstrophageVial));
+        assert!(earned(&gifts(&["xenonite"]), TrophyId::AstrophageVial));
+        // Xenonite Prism: Question Friend, or one finished stunt.
+        assert!(!earned(
+            &at_level(QUESTION_FRIEND_LEVEL - 1),
+            TrophyId::XenonitePrism
+        ));
+        assert!(earned(
+            &at_level(QUESTION_FRIEND_LEVEL),
+            TrophyId::XenonitePrism
+        ));
+        let stunt = BondData {
+            stunts_completed: 1,
+            ..Default::default()
+        };
+        assert!(earned(&stunt, TrophyId::XenonitePrism));
+        // Tape Measure: the tape measure gift, or a 3x trivia streak (not 2x).
+        assert!(earned(&gifts(&[TAPE_MEASURE_GIFT]), TrophyId::TapeMeasure));
+        let streak = |n| BondData {
+            best_streak: n,
+            ..Default::default()
+        };
+        assert!(!earned(&streak(STREAK_LENGTH - 1), TrophyId::TapeMeasure));
+        assert!(earned(&streak(STREAK_LENGTH), TrophyId::TapeMeasure));
+        // Hail Mary Model: Lab Partner, or one focus sprint.
+        assert!(!earned(
+            &at_level(LAB_PARTNER_LEVEL - 1),
+            TrophyId::HailMaryModel
+        ));
+        assert!(earned(
+            &at_level(LAB_PARTNER_LEVEL),
+            TrophyId::HailMaryModel
+        ));
+        let focus = BondData {
+            focus_sessions: 1,
+            ..Default::default()
+        };
+        assert!(earned(&focus, TrophyId::HailMaryModel));
+        // Friendship Badge: Best Human, or the friendship badge gift.
+        assert!(!earned(
+            &at_level(BEST_HUMAN_LEVEL - 1),
+            TrophyId::FriendshipBadge
+        ));
+        assert!(earned(
+            &at_level(BEST_HUMAN_LEVEL),
+            TrophyId::FriendshipBadge
+        ));
+        assert!(earned(
+            &gifts(&[FRIENDSHIP_BADGE_GIFT]),
+            TrophyId::FriendshipBadge
+        ));
+        // Eridian Star Chart: Fist My Bump!, or all four favourites (three is not enough).
+        assert!(!earned(
+            &at_level(MAX_LEVEL - 1),
+            TrophyId::EridianStarChart
+        ));
+        assert!(earned(&at_level(MAX_LEVEL), TrophyId::EridianStarChart));
+        let three = gifts(&[ASTROPHAGE_GIFT, TAPE_MEASURE_GIFT, FRIENDSHIP_BADGE_GIFT]);
+        assert!(!earned(&three, TrophyId::EridianStarChart));
+        let four = gifts(&[
+            ASTROPHAGE_GIFT,
+            TAPE_MEASURE_GIFT,
+            FRIENDSHIP_BADGE_GIFT,
+            "xenonite",
+        ]);
+        assert!(earned(&four, TrophyId::EridianStarChart));
+        // With no favourites in the content, the gift route never unlocks it.
+        assert!(!trophy_earned(
+            TrophyId::EridianStarChart,
+            &BondData::default(),
+            0
+        ));
+    }
+
+    #[test]
+    fn the_shelf_lists_all_six_in_order_with_their_lock_state() {
+        let shelf = trophy_shelf(&[TrophyId::TapeMeasure]);
+        assert_eq!(shelf.len(), 6);
+        for (info, id) in shelf.iter().zip(TrophyId::ALL) {
+            assert_eq!(info.id, id);
+            assert_eq!(info.unlocked, id == TrophyId::TapeMeasure);
+            assert!(!info.name.is_empty() && !info.unlock_hint.is_empty());
+            assert!(!info.rocky_quote.is_empty());
+        }
+    }
+
+    #[test]
+    fn next_tier_points_is_the_next_threshold() {
+        assert_eq!(FriendshipBond::default().next_tier_points(), Some(15));
+        let b = FriendshipBond::new(BondData {
+            points: 52,
+            ..Default::default()
+        });
+        assert_eq!(b.next_tier_points(), Some(80));
+        assert_eq!(b.points_to_next_level(), Some(28));
+        let top = FriendshipBond::new(BondData {
+            points: 500,
+            ..Default::default()
+        });
+        assert_eq!(top.next_tier_points(), None);
     }
 
     #[test]

@@ -354,6 +354,12 @@ impl App {
                 }
             }
             Output::Exit => self.shutdown(),
+            // The Blip-A ship window and the petting sparkle are wired by rust-ship-win32
+            // (`rocky_core::gfx::ship::ShipView`, `gfx::sprites::render_rocky_fx`).
+            Output::ShowShip(_)
+            | Output::UpdateShip(_)
+            | Output::HideShip
+            | Output::SetPetSparkle(_) => {}
         }
     }
 

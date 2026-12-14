@@ -15,6 +15,17 @@
 //!   or tinker. Spontaneous impulses never count as attention, so an ignored Rocky still
 //!   gets sleepy (app.py's rule);
 //! * paused, he stands in [`BrainState::Idle`]: no roaming, impulses or sleep.
+//!
+//! # Petting heat
+//! Tactile petting builds `pet_heat` (0.0..=1.0) with a medium ramp: every counted stroke
+//! across Rocky adds [`PET_STROKE_HEAT`] (strokes closer than [`PET_STROKE_THROTTLE_MS`]
+//! are ignored), the menu's "Pet Rocky" adds [`PET_MENU_HEAT`], and it cools at
+//! [`PET_HEAT_DECAY_PER_S`] when untouched. Rising heat crosses the warm steps
+//! ([`PET_WARM_STEPS`], from [`PET_WARM_HEAT`]): each one is a [`PetPulse::Warm`], a clap
+//! and a swelling chord ([`pet_chord_gain`]). Crossing [`PET_CLIMAX_HEAT`] is the
+//! [`PetPulse::Climax`], after which the glow holds for [`PET_GLOW_HOLD_MS`] before it
+//! cools. Each step and the climax fire once per petting episode (until the heat is back
+//! at zero).
 
 use crate::anim::AnimState;
 use crate::settings::Settings;
@@ -74,6 +85,38 @@ pub const REACT_MS: u32 = 4_500;
 pub const DROP_REACT_MS: u32 = 2_500;
 /// A stunt that has not finished after this long is called off.
 pub const STUNT_TIMEOUT_MS: u32 = 120_000;
+/// A climb onto the ship that has not arrived after this long is called off.
+pub const SHIP_CLIMB_TIMEOUT_MS: u32 = 45_000;
+
+/// Heat one counted stroke across Rocky adds.
+pub const PET_STROKE_HEAT: f32 = 0.14;
+/// Heat the menu's "Pet Rocky" adds.
+pub const PET_MENU_HEAT: f32 = 0.30;
+/// Strokes closer together than this count once.
+pub const PET_STROKE_THROTTLE_MS: u32 = 120;
+/// How fast the heat cools when nobody pets Rocky, per second.
+pub const PET_HEAT_DECAY_PER_S: f32 = 0.18;
+/// The first warm step: Rocky claps, the chord starts and the sparkles appear.
+pub const PET_WARM_HEAT: f32 = 0.25;
+/// Every warm step plays the chord a little louder (the swell).
+pub const PET_WARM_STEPS: [f32; 3] = [PET_WARM_HEAT, 0.40, 0.55];
+/// The climax: "AMAZE! Best human pets!", the excited chord and the bond credit.
+pub const PET_CLIMAX_HEAT: f32 = 0.72;
+/// The chord's gain at the first warm step...
+pub const PET_CHORD_MIN_GAIN: f32 = 0.55;
+/// ...rising smoothly to this just below the climax.
+pub const PET_CHORD_MAX_GAIN: f32 = 0.85;
+/// The climax chord's gain.
+pub const PET_CLIMAX_GAIN: f32 = 0.95;
+/// After the climax the heat (and the sparkle) holds this long before cooling.
+pub const PET_GLOW_HOLD_MS: u32 = 1_500;
+
+/// The warm chord's gain at `heat`: [`PET_CHORD_MIN_GAIN`] at [`PET_WARM_HEAT`] rising
+/// linearly to [`PET_CHORD_MAX_GAIN`] at [`PET_CLIMAX_HEAT`] (clamped outside).
+pub fn pet_chord_gain(heat: f32) -> f32 {
+    let t = ((heat - PET_WARM_HEAT) / (PET_CLIMAX_HEAT - PET_WARM_HEAT)).clamp(0.0, 1.0);
+    PET_CHORD_MIN_GAIN + (PET_CHORD_MAX_GAIN - PET_CHORD_MIN_GAIN) * t
+}
 /// Before `apply_settings`: `Settings::default()`'s timings.
 const DEFAULT_SLEEP_MS: u32 = 120_000;
 const DEFAULT_INTERVAL_MS: u32 = 120_000;
@@ -135,11 +178,31 @@ pub mod lines {
     ];
     pub const FREE_ROAM_ON: &str = "Free roam! Rocky go everywhere!";
     pub const FREE_ROAM_OFF: &str = "Floor walk! Rocky stay on taskbar. Cozy!";
-    pub const GIFT_PANEL_TITLE: &str = "You have gift for Rocky?!";
     pub const GIFT_PANEL_HINT: &str = "Click a gift, or drag it onto Rocky";
     pub const QUESTION_HINT: &str = "Click an answer, or drag it onto Rocky";
     pub const TRIVIA_HINT: &str = "Quiz! Click an answer, or drag it onto Rocky";
     pub const FAVORITE_FOUND: &str = "SECRET FAVORITE! Rocky love love love!";
+    /// The petting climax.
+    pub const PET_CLIMAX: &str = "AMAZE! Best human pets! Good good good!";
+    /// Rocky heads for his ship ("Call Rocky", or a visit of his own).
+    pub const SHIP_COMING: &str = "Coming! Rocky build ladder to Blip-A!";
+    pub const SHIP_VISIT: &str = "Rocky visit ship! Xenonite ladder, go!";
+    /// On the hull roof after the climb.
+    pub const SHIP_BOARDED: &str = "Blip-A! Rocky's ship! Best view on whole desktop!";
+    /// "Call Rocky" while he is already aboard.
+    pub const SHIP_ALREADY_ABOARD: &str = "Rocky is here! On ship! Hello hello!";
+    /// "Call Rocky" while he is already climbing.
+    pub const SHIP_ON_THE_WAY: &str = "On the way! Climb climb!";
+    /// "Call Rocky" in Free Roam (no gravity, no ladders).
+    pub const SHIP_FREE_ROAM: &str =
+        "Rocky float free now! Switch to floor walk, then Rocky climb ship!";
+    /// "Call Rocky" while the roof is out of reach (too high, or over the taskbar).
+    pub const SHIP_OUT_OF_REACH: &str =
+        "Rocky cannot reach ship from here! Move Blip-A a little, then Rocky climb!";
+    /// The ship was minimized under him.
+    pub const SHIP_DROP: &str = "Whoa! Ship go away! Zero-G landing! Is okay!";
+    /// The prefix of the gift panel's title (see [`gift_panel_title`]).
+    pub const GIFT_PANEL_TITLE: &str = "Give Rocky a gift!";
 
     pub fn wrong_answer(answer: &str) -> String {
         format!("Hmm, not quite! Answer is {answer}. But is okay! Now you know!")
@@ -147,6 +210,22 @@ pub mod lines {
 
     pub fn focus_start(minutes: u32) -> String {
         format!("Focus time! {minutes} minutes. Rocky be quiet friend. Tinker tinker.")
+    }
+
+    /// The gift panel's title with the discovery counter, e.g.
+    /// "Give Rocky a gift! (2/4 favorites found)".
+    pub fn gift_panel_title(found: u32, total: u32) -> String {
+        format!("{GIFT_PANEL_TITLE} ({found}/{total} favorites found)")
+    }
+
+    /// A trophy just unlocked.
+    pub fn trophy_unlocked(name: &str) -> String {
+        format!("NEW TROPHY! {name}! Rocky put it on Blip-A shelf. Amaze!")
+    }
+
+    /// A locked trophy was clicked.
+    pub fn trophy_locked(hint: &str) -> String {
+        format!("Hmm? Is secret! {hint}. Then Rocky show you!")
     }
 
     pub fn streak(in_a_row: u32) -> String {
@@ -179,6 +258,15 @@ pub enum Impulse {
     Tinker,
 }
 
+/// A petting threshold crossed by rising heat (see the module docs).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PetPulse {
+    /// Warm step `step` (1-based) of [`PET_WARM_STEPS`]: clap and play the chord at `gain`.
+    Warm { step: u8, gain: f32 },
+    /// The climax.
+    Climax,
+}
+
 /// Something the brain decided on its own during [`Brain::tick`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BrainEvent {
@@ -203,6 +291,16 @@ pub struct Brain {
     sleep_after_ms: u32,
     interval_ms: u32,
     next_impulse_ms: u32,
+    /// Petting heat, 0.0..=1.0.
+    pet_heat: f32,
+    /// Time since the last counted stroke (for the throttle).
+    since_stroke_ms: u32,
+    /// Time left holding the heat after a climax.
+    pet_hold_ms: u32,
+    /// Warm steps already fired this petting episode.
+    pet_steps: u8,
+    /// The climax already fired this petting episode.
+    pet_climaxed: bool,
 }
 
 impl Brain {
@@ -218,6 +316,11 @@ impl Brain {
             sleep_after_ms: DEFAULT_SLEEP_MS,
             interval_ms: DEFAULT_INTERVAL_MS,
             next_impulse_ms: 0,
+            pet_heat: 0.0,
+            since_stroke_ms: u32::MAX,
+            pet_hold_ms: 0,
+            pet_steps: 0,
+            pet_climaxed: false,
         };
         brain.next_impulse_ms = brain.jittered_interval();
         if first_run {
@@ -322,7 +425,86 @@ impl Brain {
         }
     }
 
+    /// Petting heat, 0.0..=1.0.
+    pub fn pet_heat(&self) -> f32 {
+        self.pet_heat
+    }
+
+    /// How strongly the petting sparkles show: the heat once this episode got warm (so they
+    /// fade out smoothly as it cools), else 0.0.
+    pub fn pet_sparkle(&self) -> f32 {
+        if self.pet_steps > 0 || self.pet_climaxed {
+            self.pet_heat
+        } else {
+            0.0
+        }
+    }
+
+    /// The stroke throttle has passed: the next [`Brain::pet_stroke`] will count.
+    pub fn stroke_ready(&self) -> bool {
+        self.since_stroke_ms >= PET_STROKE_THROTTLE_MS
+    }
+
+    /// A stroke across Rocky. `None` when it was throttled or crossed no threshold.
+    pub fn pet_stroke(&mut self) -> Option<PetPulse> {
+        if self.since_stroke_ms < PET_STROKE_THROTTLE_MS {
+            return None;
+        }
+        self.since_stroke_ms = 0;
+        self.add_pet_heat(PET_STROKE_HEAT)
+    }
+
+    /// The menu's "Pet Rocky" (never throttled).
+    pub fn pet_menu(&mut self) -> Option<PetPulse> {
+        self.since_stroke_ms = 0;
+        self.add_pet_heat(PET_MENU_HEAT)
+    }
+
+    /// Add `amount` of heat; returns the threshold it crossed, if any.
+    pub fn add_pet_heat(&mut self, amount: f32) -> Option<PetPulse> {
+        if !amount.is_finite() || amount <= 0.0 {
+            return None;
+        }
+        self.pet_heat = (self.pet_heat + amount).min(1.0);
+        if !self.pet_climaxed && self.pet_heat >= PET_CLIMAX_HEAT {
+            self.pet_climaxed = true;
+            self.pet_steps = PET_WARM_STEPS.len() as u8;
+            self.pet_hold_ms = PET_GLOW_HOLD_MS;
+            return Some(PetPulse::Climax);
+        }
+        let reached = PET_WARM_STEPS
+            .iter()
+            .filter(|&&t| self.pet_heat >= t)
+            .count() as u8;
+        if reached > self.pet_steps {
+            self.pet_steps = reached;
+            return Some(PetPulse::Warm {
+                step: reached,
+                gain: pet_chord_gain(self.pet_heat),
+            });
+        }
+        None
+    }
+
+    /// Cool the petting heat; the episode ends when it is back at zero.
+    fn cool(&mut self, dt_ms: u32) {
+        self.since_stroke_ms = self.since_stroke_ms.saturating_add(dt_ms);
+        if self.pet_hold_ms > 0 {
+            self.pet_hold_ms = self.pet_hold_ms.saturating_sub(dt_ms);
+            return;
+        }
+        if self.pet_heat > 0.0 {
+            self.pet_heat = (self.pet_heat - PET_HEAT_DECAY_PER_S * dt_ms as f32 / 1000.0).max(0.0);
+        }
+        if self.pet_heat <= 0.0 {
+            self.pet_heat = 0.0;
+            self.pet_steps = 0;
+            self.pet_climaxed = false;
+        }
+    }
+
     pub fn tick(&mut self, dt_ms: u32, events: &mut Vec<BrainEvent>) {
+        self.cool(dt_ms);
         if let Some(left) = self.timer_ms {
             let left = left.saturating_sub(dt_ms);
             if left > 0 {
@@ -385,6 +567,96 @@ mod tests {
             let j = b.jittered_interval();
             assert!((90_000..150_000).contains(&j), "{j}");
         }
+    }
+
+    #[test]
+    fn chord_gain_swells_from_warm_to_climax() {
+        assert_eq!(pet_chord_gain(PET_WARM_HEAT), PET_CHORD_MIN_GAIN);
+        assert_eq!(pet_chord_gain(0.0), PET_CHORD_MIN_GAIN);
+        assert!((pet_chord_gain(PET_CLIMAX_HEAT) - PET_CHORD_MAX_GAIN).abs() < 1e-6);
+        assert!(pet_chord_gain(0.40) < pet_chord_gain(0.55));
+    }
+
+    /// Stroke once, then let `PET_STROKE_THROTTLE_MS` pass.
+    fn stroke(b: &mut Brain) -> Option<PetPulse> {
+        let pulse = b.pet_stroke();
+        b.tick(PET_STROKE_THROTTLE_MS, &mut Vec::new());
+        pulse
+    }
+
+    #[test]
+    fn pet_strokes_are_throttled() {
+        let mut b = Brain::new(false, 3);
+        assert!(b.stroke_ready());
+        assert_eq!(b.pet_stroke(), None, "0.14 is not warm yet");
+        assert!((b.pet_heat() - PET_STROKE_HEAT).abs() < 1e-6);
+        assert!(!b.stroke_ready());
+        assert_eq!(b.pet_stroke(), None);
+        assert!((b.pet_heat() - PET_STROKE_HEAT).abs() < 1e-6, "throttled");
+        b.tick(PET_STROKE_THROTTLE_MS, &mut Vec::new());
+        assert!(b.stroke_ready());
+    }
+
+    #[test]
+    fn heat_warms_in_steps_then_peaks_once() {
+        let mut b = Brain::new(false, 3);
+        let mut pulses = Vec::new();
+        for _ in 0..12 {
+            if let Some(p) = stroke(&mut b) {
+                pulses.push(p);
+            }
+        }
+        let steps: Vec<u8> = pulses
+            .iter()
+            .filter_map(|p| match p {
+                PetPulse::Warm { step, .. } => Some(*step),
+                PetPulse::Climax => None,
+            })
+            .collect();
+        assert_eq!(steps, [1, 2, 3]);
+        assert_eq!(pulses.last(), Some(&PetPulse::Climax));
+        assert_eq!(
+            pulses.iter().filter(|p| **p == PetPulse::Climax).count(),
+            1,
+            "one climax per episode: {pulses:?}"
+        );
+        let gains: Vec<f32> = pulses
+            .iter()
+            .filter_map(|p| match p {
+                PetPulse::Warm { gain, .. } => Some(*gain),
+                PetPulse::Climax => None,
+            })
+            .collect();
+        assert!(gains.windows(2).all(|w| w[0] < w[1]), "{gains:?}");
+    }
+
+    #[test]
+    fn the_glow_holds_then_cools_and_the_episode_resets() {
+        let mut b = Brain::new(false, 3);
+        assert_eq!(b.pet_sparkle(), 0.0);
+        stroke(&mut b);
+        assert_eq!(b.pet_sparkle(), 0.0, "not warm yet: no sparkle");
+        // 0.14, cooled a little, + 0.30: past the first two warm steps at once.
+        assert!(matches!(b.pet_menu(), Some(PetPulse::Warm { step: 2, .. })));
+        assert!(b.pet_sparkle() > 0.0);
+        // + 0.30 again: just short of the climax (the stroke had cooled).
+        assert!(matches!(b.pet_menu(), Some(PetPulse::Warm { step: 3, .. })));
+        assert!(b.pet_heat() < PET_CLIMAX_HEAT);
+        assert_eq!(b.pet_menu(), Some(PetPulse::Climax));
+        let peak = b.pet_heat();
+        b.tick(PET_GLOW_HOLD_MS, &mut Vec::new());
+        assert_eq!(b.pet_heat(), peak, "held after the climax");
+        b.tick(1_000, &mut Vec::new());
+        assert!((b.pet_heat() - (peak - PET_HEAT_DECAY_PER_S)).abs() < 1e-4);
+        b.tick(10_000, &mut Vec::new());
+        assert_eq!(b.pet_heat(), 0.0);
+        assert_eq!(b.pet_sparkle(), 0.0);
+        // A fresh episode starts from step 1 and can climax again: three quick menu pets.
+        assert!(matches!(b.pet_menu(), Some(PetPulse::Warm { step: 1, .. })));
+        assert!(matches!(b.pet_menu(), Some(PetPulse::Warm { step: 3, .. })));
+        assert_eq!(b.pet_menu(), Some(PetPulse::Climax));
+        assert_eq!(b.add_pet_heat(f32::NAN), None);
+        assert_eq!(b.add_pet_heat(-1.0), None);
     }
 
     #[test]

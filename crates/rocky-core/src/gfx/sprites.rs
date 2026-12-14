@@ -407,10 +407,206 @@ pub fn render_rocky_glow(frame: &Frame, scale: u32, drop_hover_glow: bool, dst: 
     }
 }
 
+/// Gold petting sparkle `#FFD65C`.
+pub const SPARKLE_GOLD: [u8; 4] = [0xFF, 0xD6, 0x5C, 0xFF];
+/// Verdigris petting sparkle `#3DA58A`.
+pub const SPARKLE_VERDIGRIS: [u8; 4] = [0x3D, 0xA5, 0x8A, 0xFF];
+/// The bright verdigris used at a sparkle's peak `#5FC7A8`.
+pub const SPARKLE_VERDIGRIS_LIGHT: [u8; 4] = [0x5F, 0xC7, 0xA8, 0xFF];
+/// How long one sparkle takes to twinkle on and off, ms.
+pub const SPARKLE_PERIOD_MS: u64 = 900;
+/// How far (1x px) the sparkles rise before they wrap, and how fast (1x px per second).
+const SPARKLE_RISE_1X: u64 = 14;
+const SPARKLE_RISE_PER_S: u64 = 9;
+
+/// Sparkles shown at petting heat `level` (0 at 0, about 12 at full heat).
+pub fn sparkle_count(level: f32) -> usize {
+    if !level.is_finite() || level <= 0.0 {
+        return 0;
+    }
+    (3.0 + 9.0 * level.min(1.0)).round() as usize
+}
+
+/// A small integer hash (lowbias32) for deterministic sparkle placement.
+const fn hash32(mut x: u32) -> u32 {
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x846C_A68B);
+    x ^= x >> 16;
+    x
+}
+
+/// [`render_rocky_glow`], plus Rocky's petting sparkles: at `sparkle` > 0, a few 1 px
+/// glints and 2 px-armed crosses in gold and verdigris twinkle around his silhouette and
+/// drift upward with `phase_ms` (more of them as `sparkle` approaches 1).
+///
+/// Everything is drawn at 1x so it scales with him, deterministically (same inputs, same
+/// pixels), and only on pixels outside Rocky: his own pixels are bit-identical to
+/// [`render_rocky`], and with `sparkle` 0 the result equals [`render_rocky_glow`].
+pub fn render_rocky_fx(
+    frame: &Frame,
+    scale: u32,
+    drop_glow: bool,
+    sparkle: f32,
+    phase_ms: u64,
+    dst: &mut Canvas,
+) {
+    render_rocky_glow(frame, scale, drop_glow, dst);
+    let count = sparkle_count(sparkle);
+    if count == 0 {
+        return;
+    }
+    // Rocky's bounding box at 1x, grown by a few pixels for the sparkles to live in.
+    let (mut l, mut t, mut r, mut b) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for y in 0..frame.h as i32 {
+        for x in 0..frame.w as i32 {
+            if frame.alpha(x, y) != 0 {
+                l = l.min(x);
+                t = t.min(y);
+                r = r.max(x);
+                b = b.max(y);
+            }
+        }
+    }
+    if l > r {
+        return;
+    }
+    let margin = 4;
+    let area = IRect::new(l - margin, t - margin, r + margin + 1, b + 1).intersection(&IRect::new(
+        0,
+        0,
+        frame.w as i32,
+        frame.h as i32,
+    ));
+    let Some(area) = area else {
+        return;
+    };
+    let s = scale.max(1) as i32;
+    let level = sparkle.clamp(0.0, 1.0);
+    let rise_ms = 1_000 / SPARKLE_RISE_PER_S;
+    for i in 0..count as u32 {
+        // Up to four candidate spots per sparkle: the first one off Rocky's body wins, so
+        // most sparkles show instead of hiding behind him.
+        let mut h = 0;
+        for attempt in 0..4u32 {
+            h = hash32(i.wrapping_mul(0x9E37_79B9) ^ attempt.wrapping_mul(0x85EB_CA6B) ^ 0x5EED);
+            let (x, y) = (
+                area.left + (h % area.width().max(1) as u32) as i32,
+                area.top + ((h >> 8) % area.height().max(1) as u32) as i32,
+            );
+            if frame.alpha(x, y) == 0 {
+                break;
+            }
+        }
+        let x = area.left + (h % area.width().max(1) as u32) as i32;
+        let base_y = (h >> 8) % area.height().max(1) as u32;
+        let offset = u64::from(h >> 20);
+        // Drift up, wrapping within the box.
+        let drift = ((phase_ms + offset * 37) / rise_ms) % SPARKLE_RISE_1X;
+        let y = area.top
+            + ((i64::from(base_y) - drift as i64).rem_euclid(i64::from(area.height().max(1))))
+                as i32;
+        // Twinkle: a triangle wave 0..1..0 over the period, offset per sparkle.
+        let t_ms = (phase_ms + offset * 113) % SPARKLE_PERIOD_MS;
+        let half = SPARKLE_PERIOD_MS / 2;
+        let tw = if t_ms < half {
+            t_ms
+        } else {
+            SPARKLE_PERIOD_MS - t_ms
+        } as f32
+            / half as f32;
+        if tw < 0.2 {
+            continue;
+        }
+        let gold = i % 2 == 0;
+        let base = if gold {
+            SPARKLE_GOLD
+        } else if tw > 0.75 {
+            SPARKLE_VERDIGRIS_LIGHT
+        } else {
+            SPARKLE_VERDIGRIS
+        };
+        let alpha = (110.0 + 145.0 * tw * (0.5 + 0.5 * level)).min(255.0) as u8;
+        let color = premul([base[0], base[1], base[2], alpha]);
+        let arm = if tw > 0.7 && level > 0.35 {
+            2
+        } else if tw > 0.45 {
+            1
+        } else {
+            0
+        };
+        let mut dots = vec![(0, 0)];
+        for d in 1..=arm {
+            dots.extend([(d, 0), (-d, 0), (0, d), (0, -d)]);
+        }
+        for (dx, dy) in dots {
+            let (px, py) = (x + dx, y + dy);
+            if px < 0 || py < 0 || px >= frame.w as i32 || py >= frame.h as i32 {
+                continue;
+            }
+            if frame.alpha(px, py) != 0 {
+                continue; // never over Rocky
+            }
+            let block = IRect::from_pos_size(IVec2::new(px * s, py * s), IVec2::new(s, s));
+            dst.set_rect(block, color);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::anim::Direction;
+
+    #[test]
+    fn sparkles_never_touch_rocky_and_vanish_at_zero() {
+        let sprites = Sprites::load();
+        let frame = sprites.frame(AnimKey::looping(AnimState::Idle, Direction::SE), 0);
+        let mut plain = Canvas::default();
+        render_rocky(frame, 2, &mut plain);
+        let mut glow = Canvas::default();
+        render_rocky_glow(frame, 2, true, &mut glow);
+        let mut fx = Canvas::default();
+        render_rocky_fx(frame, 2, true, 0.0, 1_234, &mut fx);
+        assert_eq!(fx, glow, "no sparkle: exactly the glow render");
+        let mut changed_any = false;
+        for phase in [0u64, 150, 450, 700, 1_300] {
+            let mut fx = Canvas::default();
+            render_rocky_fx(frame, 2, false, 1.0, phase, &mut fx);
+            assert_eq!(fx.size(), plain.size());
+            let mut changed = 0;
+            for y in 0..fx.h as i32 {
+                for x in 0..fx.w as i32 {
+                    if frame.alpha(x / 2, y / 2) != 0 {
+                        assert_eq!(fx.pixel(x, y), plain.pixel(x, y), "Rocky's pixel {x},{y}");
+                    } else if fx.pixel(x, y) != plain.pixel(x, y) {
+                        changed += 1;
+                    }
+                }
+            }
+            assert_eq!(changed % 4, 0, "whole 2x2 blocks");
+            changed_any |= changed > 0;
+        }
+        assert!(changed_any, "sparkles show at full heat");
+    }
+
+    #[test]
+    fn sparkles_are_deterministic_and_move_with_the_phase() {
+        let sprites = Sprites::load();
+        let frame = sprites.frame(AnimKey::looping(AnimState::Happy, Direction::SE), 0);
+        let render = |phase| {
+            let mut c = Canvas::default();
+            render_rocky_fx(frame, 1, false, 0.8, phase, &mut c);
+            c
+        };
+        assert_eq!(render(500), render(500));
+        assert_ne!(render(0), render(400));
+        assert_eq!(sparkle_count(0.0), 0);
+        assert_eq!(sparkle_count(f32::NAN), 0);
+        assert!(sparkle_count(0.25) < sparkle_count(1.0));
+        assert_eq!(sparkle_count(5.0), 12);
+    }
 
     #[test]
     fn real_frames_and_blit() {

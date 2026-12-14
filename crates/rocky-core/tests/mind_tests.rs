@@ -8,7 +8,9 @@ use std::collections::{HashMap, HashSet};
 use rocky_core::anim::{AnimKey, AnimState, Sound};
 use rocky_core::body::{BodyCommand, BodyEvent};
 use rocky_core::geom::{IRect, IVec2, Monitor, Vec2};
-use rocky_core::io::{BondData, Input, MenuCmd, Output, PanelModel, PersistedState, Prop};
+use rocky_core::io::{
+    BondData, Input, MenuCmd, Output, PanelModel, PersistedState, Prop, TrophyId,
+};
 use rocky_core::mind::bond::{self, FriendshipBond};
 use rocky_core::mind::brain::{self, Brain, BrainEvent, BrainState, lines};
 use rocky_core::mind::companion::{CompanionEvent, CompanionManager, FocusPhase};
@@ -1631,7 +1633,7 @@ fn click_opens_a_question_or_gift_panel_above_rockys_head() {
             "above the head: {:?}",
             panel.anchor
         );
-        kinds.insert(panel.title == lines::GIFT_PANEL_TITLE);
+        kinds.insert(panel.title.starts_with(lines::GIFT_PANEL_TITLE));
         assert_eq!(pet.body().commands.last(), Some(&BodyCommand::Stop));
     }
     assert_eq!(kinds.len(), 2, "both questions and gifts");
@@ -1735,7 +1737,7 @@ fn gift_chips_show_descriptions_as_tooltips() {
     h.tick();
     let out = h.menu(MenuCmd::GiveGift);
     let panel = panels(&out).pop().unwrap();
-    assert_eq!(panel.title, lines::GIFT_PANEL_TITLE);
+    assert_eq!(panel.title, "Give Rocky a gift! (0/4 favorites found)");
     assert_eq!(panel.chips.len(), 4);
     for chip in &panel.chips {
         let gift = h
@@ -2240,7 +2242,13 @@ fn petting_rocky_is_happy_and_has_a_cooldown() {
     h.tick();
     let out = h.menu(MenuCmd::Pet);
     assert!(lines::PET.contains(&bubbles(&out)[0]));
-    assert!(sounds(&out).contains(&(Sound::Happy, 1.0)));
+    // The first pet is warm but not yet the climax: a soft chord.
+    let gain = sounds(&out)
+        .iter()
+        .find(|(s, _)| *s == Sound::Happy)
+        .map(|&(_, g)| g)
+        .expect("a happy chord");
+    assert!((0.55..=0.85).contains(&gain), "{gain}");
     h.menu(MenuCmd::Pet);
     assert_eq!(h.pet.bond().data().pets_count, 2);
     assert_eq!(h.pet.bond().points(), bond::PET_POINTS);
@@ -2445,9 +2453,19 @@ fn random_input_storm_keeps_the_protocol() {
         },
         PersistedState::default(),
     );
+    let menu: Vec<MenuCmd> = MenuCmd::ALL
+        .into_iter()
+        .filter(|&c| c != MenuCmd::Quit)
+        .collect();
     for _ in 0..20_000 {
         let cursor = Vec2::new(rng.f32() * 1920.0, rng.f32() * 1080.0);
-        let input = match rng.u32(..40) {
+        let ship = IRect::from_xywh(
+            rng.i32(-200..1800),
+            rng.i32(-100..1000),
+            rng.i32(0..400),
+            rng.i32(0..300),
+        );
+        let input = match rng.u32(..48) {
             0 => Input::RockyClick,
             1 => Input::RockyDragStart { cursor },
             2 => Input::RockyDragMove { cursor },
@@ -2456,11 +2474,17 @@ fn random_input_storm_keeps_the_protocol() {
             5 => Input::PanelDropOnRocky(rng.usize(..5)),
             6 => Input::PanelDismiss,
             7 => Input::BubbleDismiss,
-            8 => Input::MenuAction(MenuCmd::ALL[rng.usize(..MenuCmd::ALL.len() - 1)]),
+            8 => Input::MenuAction(menu[rng.usize(..menu.len())]),
             9 => Input::HotkeyPressed,
             10 => Input::FullscreenChanged(rng.bool()),
             11 => Input::ShowRequested,
             12 => Input::PanelHover(Some(rng.usize(..4))),
+            13 => Input::ShipOpened { rect: ship },
+            14 => Input::ShipMoved { rect: ship },
+            15 => Input::ShipMinimized,
+            16 => Input::ShipTrophyClicked(TrophyId::ALL[rng.usize(..6)]),
+            17 => Input::ShipCallRocky,
+            18 | 19 => Input::RockyPetStroke { cursor },
             _ => {
                 h.dt_ms = rng.u32(1..=250);
                 h.tick();
