@@ -136,8 +136,11 @@ jobs:
           Write-Output "SHA256 ($exe, $sizeMiB MiB) = $hash"
           Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value "**$env:TAG**: ``$exe`` ($sizeMiB MiB), SHA256 ``$hash``"
 
+      # Third-party action running with contents: write, so it is pinned to the
+      # commit behind the v2 tag; a moved tag cannot change what runs here.
+      # Bump the SHA and comment together, e.g. via Dependabot.
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ env.TAG }}
           name: Rocky Pet ${{ env.TAG }}
