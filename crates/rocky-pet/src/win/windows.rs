@@ -1,0 +1,262 @@
+//! Window classes, the hidden controller window and [`Overlay`] (one layered popup with
+//! its [`LayeredSurface`]). Every window procedure forwards to [`super::app::route`].
+//!
+//! | Window | Ex-styles |
+//! |---|---|
+//! | Controller (hidden `WS_POPUP`, never shown) | `TOOLWINDOW` |
+//! | Rocky | `LAYERED \| TOPMOST \| TOOLWINDOW \| NOACTIVATE` (alpha-0 pixels click through) |
+//! | Panel | same as Rocky |
+//! | Bubble, Prop, drag Ghost | same + `TRANSPARENT` (fully click-through) |
+
+use std::ptr::{null, null_mut};
+
+use rocky_core::{Canvas, IRect, IVec2};
+use windows_sys::Win32::Foundation::{
+    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+};
+use windows_sys::Win32::Graphics::Gdi::{COLOR_BTNFACE, HBRUSH};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CS_DBLCLKS, CreateWindowExW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HICON,
+    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsWindow, LoadCursorW, RegisterClassExW, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, WM_APP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+use windows_sys::core::{PCWSTR, w};
+
+use super::surface::LayeredSurface;
+use super::util::hinstance;
+
+pub const CONTROLLER_CLASS: PCWSTR = w!("RockyPet.Controller");
+pub const ROCKY_CLASS: PCWSTR = w!("RockyPet.Rocky");
+pub const OVERLAY_CLASS: PCWSTR = w!("RockyPet.Overlay");
+pub const SETTINGS_CLASS: PCWSTR = w!("RockyPet.Settings");
+
+/// Posted by a second instance: bring Rocky back.
+pub const WM_APP_SHOW: u32 = WM_APP + 1;
+/// The tray icon's callback message.
+pub const WM_APP_TRAY: u32 = WM_APP + 2;
+/// Re-read the monitors (posted when a display message arrived while the app was busy).
+pub const WM_APP_REFRESH_MONITORS: u32 = WM_APP + 3;
+
+/// Which window a message is for (stored in `GWLP_USERDATA`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(isize)]
+pub enum Kind {
+    Controller = 1,
+    Rocky = 2,
+    Bubble = 3,
+    Panel = 4,
+    Prop = 5,
+    Ghost = 6,
+    Settings = 7,
+}
+
+impl Kind {
+    pub fn from_hwnd(hwnd: HWND) -> Option<Kind> {
+        // SAFETY: reading our own window's user data.
+        let v = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
+        [
+            Kind::Controller,
+            Kind::Rocky,
+            Kind::Bubble,
+            Kind::Panel,
+            Kind::Prop,
+            Kind::Ghost,
+            Kind::Settings,
+        ]
+        .into_iter()
+        .find(|k| *k as isize == v)
+    }
+
+    /// Ex-styles for the overlay kinds.
+    pub const fn ex_style(self) -> u32 {
+        let base = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        match self {
+            Kind::Rocky | Kind::Panel => base,
+            Kind::Bubble | Kind::Prop | Kind::Ghost => base | WS_EX_TRANSPARENT,
+            Kind::Controller => WS_EX_TOOLWINDOW,
+            Kind::Settings => 0,
+        }
+    }
+}
+
+unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    super::app::route(Kind::from_hwnd(hwnd), hwnd, msg, wp, lp)
+}
+
+/// Register the four window classes (again is fine). `icon` is the exe icon (resource 1).
+pub fn register_classes(icon: HICON) -> bool {
+    let hinst = hinstance();
+    // SAFETY: static class names, valid icon/cursor handles (or null), our wndproc.
+    unsafe {
+        let make = |name: PCWSTR, cursor: PCWSTR, brush: HBRUSH, style: u32| WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style,
+            lpfnWndProc: Some(wndproc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: icon,
+            hCursor: LoadCursorW(null_mut(), cursor),
+            hbrBackground: brush,
+            lpszMenuName: null(),
+            lpszClassName: name,
+            hIconSm: icon,
+        };
+        let classes = [
+            make(CONTROLLER_CLASS, IDC_ARROW, null_mut(), 0),
+            make(ROCKY_CLASS, IDC_HAND, null_mut(), 0),
+            make(OVERLAY_CLASS, IDC_ARROW, null_mut(), 0),
+            make(
+                SETTINGS_CLASS,
+                IDC_ARROW,
+                (COLOR_BTNFACE + 1) as usize as HBRUSH,
+                CS_DBLCLKS,
+            ),
+        ];
+        // Idempotent: the selftest probes register before building a whole `App`.
+        classes
+            .iter()
+            .all(|c| RegisterClassExW(c) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS)
+    }
+}
+
+/// Create a window of `kind` and tag it.
+fn create(kind: Kind, class: PCWSTR, title: PCWSTR, owner: HWND) -> HWND {
+    // SAFETY: registered class, static strings; the HWND is owned by the caller.
+    unsafe {
+        let hwnd = CreateWindowExW(
+            kind.ex_style(),
+            class,
+            title,
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            owner,
+            null_mut(),
+            hinstance(),
+            null(),
+        );
+        if !hwnd.is_null() {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, kind as isize);
+        }
+        hwnd
+    }
+}
+
+/// The hidden controller: message loop target, timers, tray, hotkey, single-instance.
+/// A real (hidden) top-level window, not `HWND_MESSAGE`, so it receives broadcasts
+/// (`WM_DISPLAYCHANGE`, `WM_SETTINGCHANGE`, `TaskbarCreated`) and `FindWindowW` sees it.
+pub fn create_controller() -> HWND {
+    create(
+        Kind::Controller,
+        CONTROLLER_CLASS,
+        w!("RockyPet"),
+        null_mut(),
+    )
+}
+
+/// A layered popup plus the surface that paints it.
+#[derive(Debug)]
+pub struct Overlay {
+    pub hwnd: HWND,
+    surface: LayeredSurface,
+    pub visible: bool,
+    /// Last screen rectangle shown.
+    pub rect: IRect,
+}
+
+impl Overlay {
+    /// Create the (hidden) window, owned by the controller so it never gets a taskbar button.
+    pub fn new(kind: Kind, owner: HWND) -> Self {
+        let (class, title) = match kind {
+            Kind::Rocky => (ROCKY_CLASS, w!("Rocky")),
+            Kind::Bubble => (OVERLAY_CLASS, w!("Rocky says")),
+            Kind::Panel => (OVERLAY_CLASS, w!("Rocky asks")),
+            Kind::Prop => (OVERLAY_CLASS, w!("Xenonite")),
+            _ => (OVERLAY_CLASS, w!("RockyPet")),
+        };
+        Self {
+            hwnd: create(kind, class, title, owner),
+            surface: LayeredSurface::new(),
+            visible: false,
+            rect: IRect::default(),
+        }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        // SAFETY: IsWindow accepts any value.
+        !self.hwnd.is_null() && unsafe { IsWindow(self.hwnd) } != 0
+    }
+
+    /// Paint `canvas` at `pos` (top-left) and show the window if it was hidden.
+    pub fn present(&mut self, canvas: &Canvas, pos: IVec2) -> bool {
+        let ok = self.surface.present(self.hwnd, canvas, pos);
+        if ok {
+            self.rect = IRect::from_pos_size(pos, canvas.size());
+            self.show();
+        }
+        ok
+    }
+
+    /// Move without repainting.
+    pub fn move_to(&mut self, pos: IVec2) -> bool {
+        if pos == self.rect.top_left() {
+            return true;
+        }
+        let ok = self.surface.move_to(self.hwnd, pos);
+        if ok {
+            self.rect = IRect::from_pos_size(pos, self.rect.size());
+        }
+        ok
+    }
+
+    pub fn show(&mut self) {
+        if !self.visible {
+            // SAFETY: our window.
+            unsafe { ShowWindow(self.hwnd, SW_SHOWNOACTIVATE) };
+            self.visible = true;
+        }
+    }
+
+    pub fn hide(&mut self) {
+        if self.visible {
+            // SAFETY: our window.
+            unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            self.visible = false;
+        }
+    }
+
+    /// Re-assert `HWND_TOPMOST` (other topmost apps can bury us), or place this window
+    /// directly below `above` (the props sit just under Rocky).
+    pub fn restack(&self, above: Option<HWND>) {
+        if !self.visible {
+            return;
+        }
+        let after = above.unwrap_or(HWND_TOPMOST);
+        // SAFETY: our window; no move, no size, no activation.
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        };
+    }
+
+    pub fn destroy(&mut self) {
+        if self.is_valid() {
+            // SAFETY: our window, destroyed on its own thread.
+            unsafe { DestroyWindow(self.hwnd) };
+        }
+        self.hwnd = null_mut();
+        self.visible = false;
+    }
+}
