@@ -1,4 +1,4 @@
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import QPoint, Qt, pyqtSignal
 from PyQt6.QtGui import QMouseEvent, QPainter, QDragEnterEvent, QDropEvent
 from PyQt6.QtWidgets import QWidget
 
@@ -6,12 +6,26 @@ from rocky_pet.sprites import AnimState, Direction, SpriteSheet, SPRITE_SIZE
 
 
 TICK_HZ = 30
+DRAG_THRESHOLD = 6  # px (Manhattan) the cursor must travel before a press becomes a drag
 
 
 class RockyWidget(QWidget):
+    """Rocky's transparent sprite window.
+
+    A left press that is released within ``DRAG_THRESHOLD`` px is a click
+    (:attr:`clicked`, emitted on release).  Moving further picks Rocky up:
+    :attr:`drag_started`, then :attr:`drag_moved` with the screen position
+    for Rocky's centre on every move (keeping the spot where he was grabbed
+    under the cursor), then :attr:`drag_ended` on release.  The widget never
+    moves itself; whoever handles ``drag_moved`` places it.
+    """
+
     clicked = pyqtSignal()
     item_dropped = pyqtSignal(str)
     anim_finished = pyqtSignal(object)  # AnimState of a one-shot that reached its last frame
+    drag_started = pyqtSignal()
+    drag_moved = pyqtSignal(int, int)   # where Rocky's centre should go, in screen coordinates
+    drag_ended = pyqtSignal()
 
     def __init__(self, parent=None, sheet: SpriteSheet | None = None):
         super().__init__(parent)
@@ -24,6 +38,9 @@ class RockyWidget(QWidget):
         self._tick_accum = 0
         self._loop = True
         self._finished = False
+        self._press_global: QPoint | None = None  # set while the left button is held
+        self._grab_offset = QPoint()              # cursor minus Rocky's centre at press time
+        self._dragging = False
 
         self.setFixedSize(SPRITE_SIZE, SPRITE_SIZE)
         self.setWindowFlags(
@@ -109,9 +126,63 @@ class RockyWidget(QWidget):
         painter.drawPixmap(0, 0, pixmap)
         painter.end()
 
+    # -- mouse: click vs drag-and-carry ------------------------------------
+
+    @property
+    def is_dragging(self) -> bool:
+        return self._dragging
+
     def mousePressEvent(self, event: QMouseEvent):
-        if event.button() == Qt.MouseButton.LeftButton:
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mousePressEvent(event)
+            return
+        # Global coordinates: the window moves under the cursor while dragging.
+        pos = event.globalPosition().toPoint()
+        centre = QPoint(self.x() + SPRITE_SIZE // 2, self.y() + SPRITE_SIZE // 2)
+        self._press_global = pos
+        self._grab_offset = pos - centre
+        self._dragging = False
+        event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent):
+        if self._press_global is None or not (event.buttons() & Qt.MouseButton.LeftButton):
+            super().mouseMoveEvent(event)
+            return
+        pos = event.globalPosition().toPoint()
+        if not self._dragging:
+            if (pos - self._press_global).manhattanLength() < DRAG_THRESHOLD:
+                return
+            self._dragging = True
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            self.drag_started.emit()
+        centre = pos - self._grab_offset
+        self.drag_moved.emit(centre.x(), centre.y())
+        event.accept()
+
+    def mouseReleaseEvent(self, event: QMouseEvent):
+        if event.button() != Qt.MouseButton.LeftButton or self._press_global is None:
+            super().mouseReleaseEvent(event)
+            return
+        was_dragging = self._dragging
+        self._end_press()
+        event.accept()
+        if not was_dragging:
             self.clicked.emit()
+
+    def hideEvent(self, event):
+        # Hidden mid-gesture (e.g. the show/hide hotkey): the release will never
+        # reach us, so finish the drag now and swallow the would-be click.
+        self._end_press()
+        super().hideEvent(event)
+
+    def _end_press(self):
+        """Forget the current press; if it had become a drag, end it."""
+        was_dragging = self._dragging
+        self._press_global = None
+        self._dragging = False
+        if was_dragging:
+            self.unsetCursor()
+            self.drag_ended.emit()
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasText():

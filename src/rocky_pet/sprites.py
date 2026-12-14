@@ -2,14 +2,23 @@
 
 Two kinds of sheet live under ``assets/``:
 
-* 4-direction isometric sheets, ``idle.png`` (4 frames) and ``run.png``
-  (6 frames): one row per :class:`Direction` (NE, SE, SW, NW), one column per
-  frame.  The tile size is derived from the image size, so the original
-  48x48 sheets and higher-resolution redraws both work.
-* Optional emotion sheets, ``emotions/<state>.png`` (e.g. ``happy.png``):
-  a 3x3 grid of 9 front-facing frames in row-major order, produced by
-  ``tools/process_sheets.py``.  A missing sheet is fine: that emotion falls
-  back to the IDLE animation.
+* 4-direction isometric sheets, ``idle.png`` and ``run.png``: one row per
+  :class:`Direction` (NE, SE, SW, NW), one column per frame.  Tiles are
+  square, so the layout is detected from the image size alone: the tile is
+  ``height // 4`` pixels and there are ``width // tile`` frames.  That covers
+  the original 48 px sheets (4 idle / 6 run frames) and the 96 px pixel-art
+  sheets (8 idle / 10 run frames) alike.
+* Optional front-facing sheets, ``emotions/<state>.png`` (``happy.png``,
+  ``sleep.png``, ...), one per :data:`FRONT_FACING_STATES` member, in either
+  layout:
+
+  - an ``N x 1`` horizontal strip of square frames (``width >= 2 * height``),
+    e.g. 1152x96 = 12 frames of 96x96;
+  - a 3x3 grid of 9 frames in row-major order (square-ish sheets, as made by
+    ``tools/process_sheets.py``).
+
+  A missing or unreadable sheet is fine: that state falls back to the IDLE
+  animation.
 
 Every frame is pre-scaled to ``SPRITE_SIZE`` x ``SPRITE_SIZE`` once at load
 time, so painting never resamples.
@@ -36,9 +45,18 @@ class AnimState(Enum):
     EXCITED = auto()
     CURIOUS = auto()
     SAD = auto()
+    SLEEP = auto()
+    GREETING = auto()
+    THINKING = auto()
+    DRAGGED = auto()
 
 
+# Reactions Rocky shows.
 EMOTION_STATES = (AnimState.HAPPY, AnimState.EXCITED, AnimState.CURIOUS, AnimState.SAD)
+# Things Rocky does: sleeping, waving hello, tinkering, being carried.
+ACTION_STATES = (AnimState.SLEEP, AnimState.GREETING, AnimState.THINKING, AnimState.DRAGGED)
+# Every state drawn from an optional emotions/<state>.png sheet, facing the viewer.
+FRONT_FACING_STATES = EMOTION_STATES + ACTION_STATES
 
 
 class Direction(Enum):
@@ -50,12 +68,12 @@ class Direction(Enum):
 
 _ASSETS = Path(__file__).parent / "assets"
 EMOTIONS_SUBDIR = "emotions"
-EMOTION_GRID = 3  # emotion sheets are EMOTION_GRID x EMOTION_GRID frames
+EMOTION_GRID = 3  # square emotion sheets are EMOTION_GRID x EMOTION_GRID frames
 
-# state -> (file name, frames per direction row)
+# Directional sheets; the frames per row are detected from the image size.
 _SHEETS = {
-    AnimState.IDLE: ("idle.png", 4),
-    AnimState.RUNNING: ("run.png", 6),
+    AnimState.IDLE: "idle.png",
+    AnimState.RUNNING: "run.png",
 }
 
 
@@ -73,6 +91,31 @@ def tile_size(sheet_width: int, sheet_height: int, cols: int, rows: int) -> tupl
     return tile_w, tile_h
 
 
+def directional_layout(sheet_width: int, sheet_height: int) -> tuple[int, int, int]:
+    """``(frames, tile_w, tile_h)`` of a 4-row directional sheet of square tiles.
+
+    Remainder pixels on the right are ignored.  A sheet narrower than one
+    tile yields a single, narrower frame.
+    """
+    tile_h = sheet_height // len(Direction)
+    if tile_h <= 0 or sheet_width <= 0:
+        raise ValueError(f"{sheet_width}x{sheet_height} sheet is too small for {len(Direction)} rows")
+    frames = max(1, sheet_width // tile_h)
+    return frames, min(tile_h, sheet_width), tile_h
+
+
+def emotion_layout(sheet_width: int, sheet_height: int) -> tuple[int, int, int, int]:
+    """``(cols, rows, tile_w, tile_h)`` of a front-facing sheet.
+
+    At least twice as wide as tall: an ``N x 1`` strip of square frames
+    (remainder pixels ignored).  Otherwise: the 3x3 grid.
+    """
+    if sheet_height > 0 and sheet_width >= 2 * sheet_height:
+        return sheet_width // sheet_height, 1, sheet_height, sheet_height
+    tile_w, tile_h = tile_size(sheet_width, sheet_height, EMOTION_GRID, EMOTION_GRID)
+    return EMOTION_GRID, EMOTION_GRID, tile_w, tile_h
+
+
 def has_legacy_shadow(tile_h: int) -> bool:
     """True for the original 48 px tiles, whose bottom rows hold a shadow bar.
 
@@ -87,6 +130,7 @@ class SpriteSheet:
         self._frames: dict[tuple[AnimState, Direction], list[QPixmap]] = {}
         self._emotion_frames: dict[AnimState, list[QPixmap]] = {}
         self._tile_sizes: dict[AnimState, tuple[int, int]] = {}
+        self._frame_counts: dict[AnimState, int] = {}
         self._loaded = False
 
     # -- loading ---------------------------------------------------------
@@ -94,19 +138,23 @@ class SpriteSheet:
     def load(self) -> None:
         if self._loaded:
             return
-        for state, (filename, frame_count) in _SHEETS.items():
+        for state, filename in _SHEETS.items():
             pix = QPixmap(str(self._assets / filename))
             if pix.isNull():
                 raise RuntimeError(f"Failed to load sprite sheet: {filename}")
-            tile_w, tile_h = tile_size(pix.width(), pix.height(), frame_count, len(Direction))
+            try:
+                frame_count, tile_w, tile_h = directional_layout(pix.width(), pix.height())
+            except ValueError as exc:
+                raise RuntimeError(f"Bad sprite sheet {filename}: {exc}") from exc
             self._tile_sizes[state] = (tile_w, tile_h)
+            self._frame_counts[state] = frame_count
             crop_h = _SHADOW_TOP if has_legacy_shadow(tile_h) else tile_h
             for direction in Direction:
                 self._frames[(state, direction)] = [
                     self._slice_and_scale(pix, col, direction.value, tile_w, tile_h, crop_h)
                     for col in range(frame_count)
                 ]
-        for state in EMOTION_STATES:
+        for state in FRONT_FACING_STATES:
             frames = self._load_emotion(emotion_sheet_path(state, self._assets))
             if frames:
                 self._emotion_frames[state] = frames
@@ -119,13 +167,13 @@ class SpriteSheet:
         if pix.isNull():
             return []
         try:
-            tile_w, tile_h = tile_size(pix.width(), pix.height(), EMOTION_GRID, EMOTION_GRID)
+            cols, rows, tile_w, tile_h = emotion_layout(pix.width(), pix.height())
         except ValueError:
             return []
         frames = [
             self._slice_and_scale(pix, col, row, tile_w, tile_h, tile_h)
-            for row in range(EMOTION_GRID)
-            for col in range(EMOTION_GRID)
+            for row in range(rows)
+            for col in range(cols)
         ]
         # AI-generated sheets sometimes leave a cell empty; never flash a blank frame.
         return [frame for frame in frames if not _is_blank(frame)]
@@ -160,15 +208,17 @@ class SpriteSheet:
         return self._tile_sizes[state]
 
     def frame_count(self, state: AnimState) -> int:
+        """Frames actually loaded for ``state`` (or for its IDLE fallback)."""
+        self.load()
         state = self.resolve(state)
         if state in _SHEETS:
-            return _SHEETS[state][1]
+            return self._frame_counts[state]
         return len(self._emotion_frames[state])
 
     def get(self, state: AnimState, direction: Direction, frame_idx: int) -> QPixmap:
         """Frame ``frame_idx`` (wrapping) of ``state``.
 
-        Emotion frames face the viewer, so ``direction`` only matters for the
+        Front-facing frames ignore ``direction``; it only matters for the
         directional IDLE / RUNNING sheets (including the IDLE fallback).
         """
         self.load()
@@ -183,10 +233,11 @@ class SpriteSheet:
 def _fit_to_sprite(tile: QPixmap) -> QPixmap:
     """Scale a tile into a SPRITE_SIZE square, keeping its aspect ratio.
 
-    Upscaling (the 48 px pixel-art tiles) uses nearest-neighbour so pixels
-    stay hard-edged; downscaling high-res art uses smooth filtering, which
-    keeps detail instead of dropping whole rows and columns.  Non-square
-    tiles are centred horizontally and stand on the bottom edge.
+    Upscaling (the 48 px and 96 px pixel-art tiles: an exact 4x / 2x) uses
+    nearest-neighbour so pixels stay hard-edged; downscaling high-res art
+    uses smooth filtering, which keeps detail instead of dropping whole rows
+    and columns.  Non-square tiles are centred horizontally and stand on the
+    bottom edge.
     """
     w, h = tile.width(), tile.height()
     if (w, h) == (SPRITE_SIZE, SPRITE_SIZE):
