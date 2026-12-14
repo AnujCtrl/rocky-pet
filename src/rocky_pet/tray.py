@@ -1,9 +1,13 @@
 from PyQt6.QtCore import pyqtSignal, Qt
-from PyQt6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PyQt6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QDialog, QFormLayout, QHBoxLayout, QKeySequenceEdit, QLabel,
     QMenu, QPushButton, QSlider, QSystemTrayIcon, QVBoxLayout, QWidget,
 )
+
+
+TOOLTIP = "Rocky Desktop Pet"
+SHOW_HIDE_TEXT = "Show/Hide Rocky"
 
 
 def _create_rocky_icon() -> QIcon:
@@ -33,6 +37,8 @@ class SettingsDialog(QDialog):
 
         self._hotkey_edit = QKeySequenceEdit(self)
         self._hotkey_edit.setKeySequence(current_hotkey)
+        # A global hotkey is one key combination; chords like "Ctrl+K, Ctrl+C" can't be grabbed.
+        self._hotkey_edit.setMaximumSequenceLength(1)
         layout.addRow("Toggle Hotkey:", self._hotkey_edit)
 
         vol_layout = QHBoxLayout()
@@ -66,12 +72,12 @@ class TrayManager(QSystemTrayIcon):
 
     def __init__(self, parent=None):
         super().__init__(_create_rocky_icon(), parent)
-        self.setToolTip("Rocky Desktop Pet")
+        self.setToolTip(TOOLTIP)
 
         menu = QMenu()
-        show_action = QAction("Show/Hide Rocky", menu)
-        show_action.triggered.connect(self.toggle_requested.emit)
-        menu.addAction(show_action)
+        self._show_action = QAction(SHOW_HIDE_TEXT, menu)
+        self._show_action.triggered.connect(self.toggle_requested.emit)
+        menu.addAction(self._show_action)
 
         settings_action = QAction("Settings...", menu)
         settings_action.triggered.connect(self.settings_requested.emit)
@@ -85,6 +91,17 @@ class TrayManager(QSystemTrayIcon):
 
         self.setContextMenu(menu)
         self.activated.connect(self._on_activated)
+
+    def set_hotkey_hint(self, hotkey: str | None) -> None:
+        """Show the active global hotkey beside "Show/Hide Rocky"; None or "" clears it."""
+        text = QKeySequence(hotkey).toString(QKeySequence.SequenceFormat.NativeText) if hotkey else ""
+        if text:
+            # QMenu renders the part after a tab right-aligned, like a shortcut column.
+            self._show_action.setText(f"{SHOW_HIDE_TEXT}\t{text}")
+            self.setToolTip(f"{TOOLTIP} ({text} to show/hide)")
+        else:
+            self._show_action.setText(SHOW_HIDE_TEXT)
+            self.setToolTip(TOOLTIP)
 
     def _on_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
