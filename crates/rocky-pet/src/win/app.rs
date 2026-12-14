@@ -15,9 +15,9 @@ use std::ptr::null_mut;
 use std::time::{Instant, SystemTime};
 
 use rocky_core::anim::{head_anchor, sprite_rect};
-use rocky_core::gfx::{BubbleImage, render_bubble, render_prop, render_rocky};
+use rocky_core::gfx::{render_prop, render_rocky_glow};
 use rocky_core::{
-    AnimClock, AnimKey, Canvas, Frame, IVec2, Input, Monitor, Output, PanelModel, Pet, Prop,
+    AnimClock, AnimKey, Canvas, Frame, IRect, IVec2, Input, Monitor, Output, PanelModel, Pet, Prop,
     Settings, Sprites,
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -40,11 +40,12 @@ use super::input::PanelWin;
 use super::settings_dlg::SettingsDlg;
 use super::single_instance::{self, Instance};
 use super::tray::{self, Tray};
-use super::util::{debug_log, loword, wparam_point};
+use super::util::{cursor_pos, debug_log, loword, wparam_point};
 use super::windows::{
     self as wins, Kind, Overlay, WM_APP_REFRESH_MONITORS, WM_APP_SHOW, WM_APP_TRAY,
 };
 use super::{fullscreen, monitors, panic, paths};
+use crate::bubble_place::{BubblePlacer, Placed};
 use crate::cli::Opts;
 use crate::gesture::Gesture;
 use crate::menu_model::{self, TrayState};
@@ -102,8 +103,12 @@ pub struct RockyWin {
     pub win: Overlay,
     canvas: Canvas,
     clock: AnimClock,
-    /// Last frame drawn (by address) and its scale, to skip identical repaints.
-    last: Option<(*const Frame, u32)>,
+    /// Last frame drawn (by address), its scale and glow, to skip identical repaints.
+    last: Option<(*const Frame, u32, bool)>,
+    /// The animation frame on screen, to redraw it at once when only the glow changes.
+    shown: Option<(AnimKey, u32)>,
+    /// The golden drop-hover glow: a panel chip is being dragged over Rocky.
+    pub glow: bool,
     pub foot: IVec2,
     pub scale: u32,
     pub gesture: Gesture,
@@ -121,7 +126,8 @@ pub struct Stats {
 /// The speech bubble.
 pub struct BubbleWin {
     pub win: Overlay,
-    image: Option<(String, u32, BubbleImage)>,
+    /// W3's `place_bubble` (tail on the anchor, flipped near the top), memoised.
+    placer: BubblePlacer,
     anchor: IVec2,
     /// Offset of the tail tip from Rocky's head, so the bubble follows him.
     follow: Option<IVec2>,
@@ -201,13 +207,15 @@ impl App {
                 canvas: Canvas::default(),
                 clock: AnimClock::new(),
                 last: None,
+                shown: None,
+                glow: false,
                 foot: IVec2::ZERO,
                 scale: 2,
                 gesture: Gesture::new(),
             },
             bubble: BubbleWin {
                 win: Overlay::new(Kind::Bubble, ctl),
-                image: None,
+                placer: BubblePlacer::default(),
                 anchor: IVec2::ZERO,
                 follow: None,
             },
@@ -233,6 +241,8 @@ impl App {
 
     /// Send the monitors and the fullscreen state, then start the timers.
     pub fn start(&mut self) {
+        // The core's first tick sends the master volume; mute is the mixer's own switch.
+        self.audio.send(AudioCmd::SetMuted(self.settings.muted));
         self.refresh_monitors(true);
         let probe = fullscreen::probe(&self.own_windows());
         if probe.fullscreen() {
@@ -328,6 +338,9 @@ impl App {
                 }
             }
             Output::SaveSettings(s) => {
+                if s.muted != self.settings.muted {
+                    self.audio.send(AudioCmd::SetMuted(s.muted));
+                }
                 self.settings = s.clone();
                 self.store.queue_settings(s, Instant::now());
             }
@@ -359,53 +372,71 @@ impl App {
         let scale = scale_at(&self.monitors, pos, self.settings.scale_override);
         let now = self.mono_ms();
         let step = self.rocky.clock.tick(anim, now);
+        let rect = sprite_rect(pos, scale);
+        // Rocky can also walk under a chip that is held still.
+        let glow = self.drop_glow_over(rect);
         let frame = self.sprites.frame(anim, step);
-        let key = (frame as *const Frame, scale);
-        let top_left = sprite_rect(pos, scale).top_left();
+        let key = (frame as *const Frame, scale, glow);
         if self.rocky.last != Some(key) || !self.rocky.win.visible {
-            render_rocky(frame, scale, &mut self.rocky.canvas);
-            let ok = self.rocky.win.present(&self.rocky.canvas, top_left);
-            if ok {
-                self.stats.presents += 1;
-            } else {
-                self.stats.present_failures += 1;
-            }
+            render_rocky_glow(frame, scale, glow, &mut self.rocky.canvas);
+            let ok = self.rocky.win.present(&self.rocky.canvas, rect.top_left());
+            self.count_present(ok);
             self.rocky.last = ok.then_some(key);
         } else {
-            self.rocky.win.move_to(top_left);
+            self.rocky.win.move_to(rect.top_left());
         }
+        self.rocky.shown = Some((anim, step));
+        self.rocky.glow = glow;
         self.rocky.foot = pos;
         self.rocky.scale = scale;
         self.follow_bubble();
     }
 
+    fn count_present(&mut self, ok: bool) {
+        if ok {
+            self.stats.presents += 1;
+        } else {
+            self.stats.present_failures += 1;
+        }
+    }
+
+    /// Is a panel chip being dragged with the cursor inside Rocky's window rect `rect`?
+    /// (The same test `drop_hits_rocky` makes when the chip is dropped.)
+    fn drop_glow_over(&self, rect: IRect) -> bool {
+        self.panel.ghost.visible && rect.contains(cursor_pos())
+    }
+
+    /// Light or clear the golden drop-hover glow after a chip drag moved, started or ended,
+    /// redrawing Rocky's current frame at once instead of on the next (maybe 5 Hz) tick.
+    pub(super) fn sync_drop_glow(&mut self) {
+        let glow = self.rocky.win.visible && self.drop_glow_over(self.rocky.win.rect);
+        if glow == self.rocky.glow {
+            return;
+        }
+        self.rocky.glow = glow;
+        let Some((anim, step)) = self.rocky.shown.filter(|_| self.rocky.win.visible) else {
+            return;
+        };
+        let (frame, scale) = (self.sprites.frame(anim, step), self.rocky.scale);
+        let key = (frame as *const Frame, scale, glow);
+        render_rocky_glow(frame, scale, glow, &mut self.rocky.canvas);
+        let at = self.rocky.win.rect.top_left();
+        let ok = self.rocky.win.present(&self.rocky.canvas, at);
+        self.count_present(ok);
+        self.rocky.last = ok.then_some(key);
+    }
+
     fn show_bubble(&mut self, text: String, anchor: IVec2) {
         let scale = scale_at(&self.monitors, anchor, self.settings.scale_override);
-        let cached = matches!(&self.bubble.image, Some((t, s, _)) if *t == text && *s == scale);
-        if !cached {
-            let image = render_bubble(&text, scale);
-            self.bubble.image = Some((text, scale, image));
-        }
+        let work = monitor_at(&self.monitors, anchor).work;
         self.bubble.anchor = anchor;
         self.bubble.follow = self
             .rocky
             .win
             .visible
             .then(|| anchor - head_anchor(self.rocky.foot, self.rocky.scale));
-        self.place_bubble(!cached || !self.bubble.win.visible);
-    }
-
-    fn place_bubble(&mut self, repaint: bool) {
-        let Some((_, _, image)) = &self.bubble.image else {
-            return;
-        };
-        let work = monitor_at(&self.monitors, self.bubble.anchor).work;
-        let top_left = image.screen_rect(self.bubble.anchor, work).top_left();
-        if repaint {
-            self.bubble.win.present(&image.canvas, top_left);
-        } else {
-            self.bubble.win.move_to(top_left);
-        }
+        let placed = self.bubble.placer.place(&text, scale, anchor, work);
+        present_bubble(&mut self.bubble.win, placed);
     }
 
     fn follow_bubble(&mut self) {
@@ -415,7 +446,10 @@ impl App {
             let anchor = head_anchor(self.rocky.foot, self.rocky.scale) + offset;
             if anchor != self.bubble.anchor {
                 self.bubble.anchor = anchor;
-                self.place_bubble(false);
+                let work = monitor_at(&self.monitors, anchor).work;
+                if let Some(placed) = self.bubble.placer.follow(anchor, work) {
+                    present_bubble(&mut self.bubble.win, placed);
+                }
             }
         }
     }
@@ -440,11 +474,13 @@ impl App {
         let scale = scale_at(&self.monitors, model.anchor, self.settings.scale_override);
         let work = monitor_at(&self.monitors, model.anchor).work;
         self.panel.open(model, scale, work);
+        self.sync_drop_glow();
         self.hotkeys.set_escape(self.ctl, true);
     }
 
     fn hide_panel(&mut self) {
         self.panel.close();
+        self.sync_drop_glow();
         self.hotkeys.set_escape(self.ctl, false);
     }
 
@@ -587,9 +623,10 @@ impl App {
             DIALOG.with(|c| c.set(null_mut()));
             d.destroy();
         }
-        // Undo any "Test voice" preview volume.
+        // Undo any "Test voice" preview (its volume, and its unmute).
         self.audio
             .send(AudioCmd::SetMaster(self.settings.effective_volume()));
+        self.audio.send(AudioCmd::SetMuted(self.settings.muted));
     }
 
     /// Tear everything down and leave the message loop (`Output::Exit`).
@@ -627,6 +664,16 @@ impl App {
             Kind::Settings => self.on_settings(hwnd, msg, wp, lp),
             Kind::Bubble | Kind::Prop | Kind::Ghost => Reply::Default,
         }
+    }
+}
+
+/// Show a placed bubble: paint it when its image changed (or the window was hidden),
+/// otherwise just move the window.
+fn present_bubble(win: &mut Overlay, placed: Placed<'_>) {
+    if placed.repaint || !win.visible {
+        win.present(&placed.image.canvas, placed.rect.top_left());
+    } else {
+        win.move_to(placed.rect.top_left());
     }
 }
 

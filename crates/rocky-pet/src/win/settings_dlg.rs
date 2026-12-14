@@ -627,7 +627,10 @@ impl App {
                     },
                     IDCANCEL => self.close_settings(),
                     ID_TEST if code == BN_CLICKED => {
+                        // A preview at the slider's volume, even while Rocky is muted;
+                        // `close_settings` restores both.
                         let v = dlg.volume();
+                        self.audio.send(AudioCmd::SetMuted(false));
                         self.audio.send(AudioCmd::SetMaster(v));
                         self.audio.send(AudioCmd::Play(Sound::Greeting, 1.0));
                     }

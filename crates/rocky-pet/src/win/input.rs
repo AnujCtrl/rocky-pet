@@ -4,12 +4,13 @@
 //!   the press into a drag (`RockyDragStart/Move/End` with screen cursor positions),
 //!   otherwise release is a `RockyClick`. Right-click opens the shared menu. The window is
 //!   `WS_EX_NOACTIVATE` and answers `MA_NOACTIVATE`, so clicking Rocky never steals focus.
-//! * **Panel**: hover highlights a chip (`PanelHover`), a click picks it (`PanelPick`), a
-//!   drag shows a click-through ghost chip under the cursor and dropping it on Rocky sends
-//!   `PanelDropOnRocky`. The close badge, right-click and `Esc` (a hotkey held only while
-//!   the panel is open) send `PanelDismiss`.
+//! * **Panel**: hover highlights a chip (`PanelHover`) or the close button, a click picks
+//!   a chip (`PanelPick`), a drag shows a click-through ghost chip under the cursor and
+//!   lights a golden glow around Rocky while it is over him; dropping it there sends
+//!   `PanelDropOnRocky`. The close button (W3's `HitTarget::Close`), right-click and `Esc`
+//!   (a hotkey held only while the panel is open) send `PanelDismiss`.
 
-use rocky_core::gfx::PanelView;
+use rocky_core::gfx::{HitTarget, PanelView};
 use rocky_core::{Canvas, IRect, IVec2, Input, PanelModel};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
@@ -25,7 +26,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::app::{App, Reply};
 use super::util::{cursor_pos, lparam_point};
 use super::windows::{Kind, Overlay};
-use crate::chrome::PanelChrome;
 use crate::gesture::{Gesture, GestureEvent};
 use crate::screen::monitor_at;
 
@@ -127,7 +127,14 @@ impl App {
         self.feed(input);
     }
 
-    pub(super) fn on_panel(&mut self, msg: u32, _wp: WPARAM, lp: LPARAM) -> Reply {
+    pub(super) fn on_panel(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Reply {
+        let reply = self.panel_message(msg, wp, lp);
+        // A chip drag may have started, moved over or off Rocky, or ended.
+        self.sync_drop_glow();
+        reply
+    }
+
+    fn panel_message(&mut self, msg: u32, _wp: WPARAM, lp: LPARAM) -> Reply {
         match msg {
             WM_MOUSEMOVE => {
                 self.panel.track_leave();
@@ -153,22 +160,23 @@ impl App {
                 Reply::Ret(0)
             }
             WM_LBUTTONDOWN => {
-                let local = lparam_point(lp);
-                if self.panel.chrome.hits_badge(local) {
-                    self.panel.badge_pressed = true;
-                } else if let Some(i) = self.panel.chip_at(local) {
-                    let p = cursor_pos();
-                    let t = self.threshold_at(p);
-                    self.panel.pressed = Some(i);
-                    self.panel.gesture.press(p, t);
-                    capture(self.panel.win.hwnd);
+                match self.panel.target_at(lparam_point(lp)) {
+                    Some(HitTarget::Close) => self.panel.close_pressed = true,
+                    Some(HitTarget::Chip(i)) => {
+                        let p = cursor_pos();
+                        let t = self.threshold_at(p);
+                        self.panel.pressed = Some(i);
+                        self.panel.gesture.press(p, t);
+                        capture(self.panel.win.hwnd);
+                    }
+                    None => {}
                 }
                 Reply::Ret(0)
             }
             WM_LBUTTONUP => {
                 let local = lparam_point(lp);
-                if std::mem::take(&mut self.panel.badge_pressed) {
-                    if self.panel.chrome.hits_badge(local) {
+                if std::mem::take(&mut self.panel.close_pressed) {
+                    if self.panel.target_at(local) == Some(HitTarget::Close) {
                         self.feed(Input::PanelDismiss);
                     }
                     return Reply::Ret(0);
@@ -201,7 +209,7 @@ impl App {
                 self.feed(Input::PanelDismiss);
                 Reply::Ret(0)
             }
-            WM_SETCURSOR if self.panel.hover.is_some() || self.panel.badge_hot => {
+            WM_SETCURSOR if self.panel.hot.is_some() => {
                 // SAFETY: a shared system cursor.
                 unsafe { SetCursor(LoadCursorW(std::ptr::null_mut(), IDC_HAND)) };
                 Reply::Ret(1)
@@ -216,18 +224,18 @@ impl App {
     }
 }
 
-/// The panel window, its layout and its drag ghost.
+/// The panel window, its layout and its drag ghost. The window is exactly W3's panel
+/// canvas, so window-local points are panel points.
 pub struct PanelWin {
     pub win: Overlay,
     pub ghost: Overlay,
     view: Option<PanelView>,
-    pub chrome: PanelChrome,
-    panel_canvas: Canvas,
-    window_canvas: Canvas,
+    canvas: Canvas,
     ghost_half: IVec2,
-    pub hover: Option<usize>,
-    pub badge_hot: bool,
-    pub badge_pressed: bool,
+    /// What the pointer is over (a chip or the close button), drawn highlighted.
+    pub hot: Option<HitTarget>,
+    /// The close button is held down (it closes on release over it).
+    pub close_pressed: bool,
     pub pressed: Option<usize>,
     pub gesture: Gesture,
     pub tracking_leave: bool,
@@ -239,13 +247,10 @@ impl PanelWin {
             win: Overlay::new(Kind::Panel, owner),
             ghost: Overlay::new(Kind::Ghost, owner),
             view: None,
-            chrome: PanelChrome::new(IVec2::ZERO, 1),
-            panel_canvas: Canvas::default(),
-            window_canvas: Canvas::default(),
+            canvas: Canvas::default(),
             ghost_half: IVec2::ZERO,
-            hover: None,
-            badge_hot: false,
-            badge_pressed: false,
+            hot: None,
+            close_pressed: false,
             pressed: None,
             gesture: Gesture::new(),
             tracking_leave: false,
@@ -256,14 +261,10 @@ impl PanelWin {
     pub fn open(&mut self, model: PanelModel, scale: u32, work: IRect) {
         self.cancel_drag();
         let view = PanelView::layout(&model, scale);
-        self.chrome = PanelChrome::new(view.size(), scale);
-        let rect = self
-            .chrome
-            .screen_rect(view.screen_rect(model.anchor, work), work);
+        let rect = view.screen_rect(model.anchor, work);
         self.view = Some(view);
-        self.hover = None;
-        self.badge_hot = false;
-        self.badge_pressed = false;
+        self.hot = None;
+        self.close_pressed = false;
         self.repaint_at(rect.top_left());
     }
 
@@ -271,8 +272,7 @@ impl PanelWin {
         self.cancel_drag();
         self.win.hide();
         self.view = None;
-        self.hover = None;
-        self.badge_hot = false;
+        self.hot = None;
     }
 
     pub fn destroy(&mut self) {
@@ -285,33 +285,40 @@ impl PanelWin {
         let Some(view) = &self.view else {
             return;
         };
-        view.render(self.hover, &mut self.panel_canvas);
-        self.chrome
-            .compose(&self.panel_canvas, self.badge_hot, &mut self.window_canvas);
-        self.win.present(&self.window_canvas, top_left);
+        view.render_target(self.hot, &mut self.canvas);
+        self.win.present(&self.canvas, top_left);
+    }
+
+    /// The chip or close button under window-local `local`.
+    pub fn target_at(&self, local: IVec2) -> Option<HitTarget> {
+        self.view.as_ref()?.hit_target(local)
     }
 
     /// The chip under window-local `local`.
     pub fn chip_at(&self, local: IVec2) -> Option<usize> {
-        if self.chrome.hits_badge(local) {
-            return None;
+        self.view.as_ref()?.hit(local)
+    }
+
+    /// The hovered chip, if the pointer is on one.
+    fn hover(&self) -> Option<usize> {
+        match self.hot {
+            Some(HitTarget::Chip(i)) => Some(i),
+            _ => None,
         }
-        self.view.as_ref()?.hit(self.chrome.panel_point(local))
     }
 
     /// The pointer is at window-local `local` (None = left the window). Repaints on change
     /// and returns the new hovered chip if that changed.
     pub fn set_pointer(&mut self, local: Option<IVec2>) -> Option<Option<usize>> {
-        let badge = local.is_some_and(|p| self.chrome.hits_badge(p));
-        let hover = local.and_then(|p| self.chip_at(p));
-        if hover == self.hover && badge == self.badge_hot {
+        let hot = local.and_then(|p| self.target_at(p));
+        if hot == self.hot {
             return None;
         }
-        let changed = hover != self.hover;
-        self.hover = hover;
-        self.badge_hot = badge;
+        let before = self.hover();
+        self.hot = hot;
         self.repaint_at(self.win.rect.top_left());
-        changed.then_some(hover)
+        let after = self.hover();
+        (after != before).then_some(after)
     }
 
     /// Ask for `WM_MOUSELEAVE` (once per entry).
@@ -347,7 +354,7 @@ impl PanelWin {
     pub fn cancel_drag(&mut self) {
         self.gesture.cancel();
         self.pressed = None;
-        self.badge_pressed = false;
+        self.close_pressed = false;
         release(self.win.hwnd);
         self.ghost.hide();
     }

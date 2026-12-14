@@ -4,7 +4,9 @@
 //!
 //! When the mixer falls silent the thread lets the queued buffers drain and then blocks in
 //! `recv()`, so an idle Rocky costs 0 % CPU. Volume is the mixer's software master gain,
-//! never `waveOutSetVolume` (that would change the per-app volume in the mixer UI).
+//! never `waveOutSetVolume` (that would change the per-app volume in the mixer UI). Mute is
+//! the mixer's own `set_muted`: it drops the voices still playing at once (a master gain
+//! of 0 would keep rendering them silently to the end) and ignores new sounds.
 
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
@@ -32,6 +34,7 @@ pub const BUFFERS: usize = 4;
 pub enum AudioCmd {
     Play(Sound, f32),
     SetMaster(f32),
+    SetMuted(bool),
     Shutdown,
 }
 
@@ -244,6 +247,11 @@ fn audio_thread(rx: Receiver<AudioCmd>) {
                 *playing = true;
             }
             AudioCmd::SetMaster(v) => mixer.set_master(v),
+            AudioCmd::SetMuted(muted) => {
+                mixer.set_muted(muted);
+                // Muting dropped every voice: let the queued buffers drain, then idle.
+                *playing &= !muted;
+            }
             AudioCmd::Shutdown => return false,
         }
         true

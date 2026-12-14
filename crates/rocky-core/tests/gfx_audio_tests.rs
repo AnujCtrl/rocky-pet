@@ -1240,6 +1240,7 @@ fn panel_four_longest_gift_names_fit() {
 fn panel_every_four_gift_combination_fits() {
     let names = gift_names();
     let n = names.len();
+    assert!(n >= MIN_GIFTS, "content.json has only {n} gifts");
     let mut combos = 0;
     for a in 0..n {
         for b in a + 1..n {
@@ -1262,15 +1263,40 @@ fn panel_every_four_gift_combination_fits() {
             }
         }
     }
-    assert_eq!(combos, 210);
+    // Every unordered 4-pick was laid out exactly once: C(n, 4), not a fixed count, so
+    // the test keeps covering the whole catalogue as content.json grows.
+    assert_eq!(combos, choose(n, 4));
 }
 
 #[test]
 fn panel_all_gifts_at_once_fit() {
     let names = gift_names();
-    assert_eq!(names.len(), 10);
+    assert!(
+        names.len() >= MIN_GIFTS,
+        "content.json has only {} gifts",
+        names.len()
+    );
     let v = assert_panel_fits(&model_owned("Give Rocky a gift!", &names), 2);
-    assert_eq!(v.chip_count(), 10);
+    assert_eq!(v.chip_count(), names.len());
+}
+
+/// The gift catalogue never shrinks below the original ten (W2 grew it to fifteen).
+const MIN_GIFTS: usize = 10;
+
+/// Binomial coefficient C(n, k), computed independently of the nested pick loops.
+fn choose(n: usize, k: usize) -> usize {
+    if k > n {
+        return 0;
+    }
+    (0..k).fold(1, |acc, i| acc * (n - i) / (i + 1))
+}
+
+#[test]
+fn choose_matches_known_binomials() {
+    assert_eq!(choose(10, 4), 210);
+    assert_eq!(choose(15, 4), 1365);
+    assert_eq!(choose(3, 4), 0);
+    assert_eq!(choose(4, 4), 1);
 }
 
 #[test]

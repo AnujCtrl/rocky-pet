@@ -12,7 +12,7 @@
 //! | [`gesture`] | click-versus-drag with the `SM_CXDRAG` threshold |
 //! | [`menu_model`] | the shared tray / right-click menu and the tray tooltip |
 //! | [`screen`] | monitor lookup, per-monitor sprite scale, the fullscreen rect rule |
-//! | [`chrome`] | the panel's close badge |
+//! | [`bubble_place`] | speech-bubble placement (W3's `place_bubble`, memoised while following) |
 //! | [`crashlog`] | `crash.log` entry format |
 //! | [`selftest_core`] | the `--selftest` report and headless rocky-core checks |
 //!
@@ -23,7 +23,7 @@
 
 // Platform-neutral helpers; only the Windows shell uses most of them outside tests.
 #[cfg_attr(not(windows), allow(dead_code))]
-mod chrome;
+mod bubble_place;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod cli;
 #[cfg_attr(not(windows), allow(dead_code))]

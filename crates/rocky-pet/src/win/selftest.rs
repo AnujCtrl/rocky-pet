@@ -16,7 +16,9 @@ use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use rocky_core::gfx::{PanelView, render_bubble, render_prop, render_rocky};
+use rocky_core::gfx::{
+    HitTarget, PanelView, place_bubble, render_prop, render_rocky, render_rocky_glow,
+};
 use rocky_core::mind::hotkey::{from_hotkey_control, to_hotkey_control, to_win32_hotkey};
 use rocky_core::{
     AnimKey, Canvas, ChipItem, IRect, IVec2, Input, MenuCmd, Mixer, PanelModel, PersistedState,
@@ -33,7 +35,6 @@ use super::tray::{self, Tray};
 use super::util::exe_path;
 use super::windows::{self as wins, Kind, Overlay};
 use super::{autostart, fullscreen, hotkey, monitors, panic, paths};
-use crate::chrome::PanelChrome;
 use crate::persist::{self, DataPaths};
 use crate::screen::FALLBACK_MONITOR;
 use crate::selftest_core::{EXIT_CORE_STUB, Report, Status, core_checks};
@@ -270,20 +271,17 @@ fn windows_check(r: &mut Report, ctl: HWND, work: IRect) {
     rocky.restack(None);
     rocky.destroy();
 
-    // The other overlay kinds, painted with the shell's own panel chrome (no W3 code).
-    let mut panel = Canvas::new(120, 60);
+    // The other overlay kinds, painted with a plain translucent canvas (no W3 code).
+    let mut plain = Canvas::new(120, 60);
     for y in 0..60 {
         for x in 0..120 {
-            panel.put(x, y, [40, 60, 90, 200]);
+            plain.put(x, y, [40, 60, 90, 200]);
         }
     }
-    let chrome = PanelChrome::new(panel.size(), scale);
-    let mut composed = Canvas::default();
-    chrome.compose(&panel, false, &mut composed);
     let mut results = Vec::new();
     for kind in [Kind::Bubble, Kind::Panel, Kind::Prop, Kind::Ghost] {
         let mut o = Overlay::new(kind, ctl);
-        let ok = o.is_valid() && o.present(&composed, IVec2::new(work.left + 40, work.top + 40));
+        let ok = o.is_valid() && o.present(&plain, IVec2::new(work.left + 40, work.top + 40));
         results.push(format!("{kind:?}={ok}"));
         o.destroy();
         if !ok {
@@ -447,19 +445,31 @@ fn probe_hotkey() -> (i32, String) {
     }
 }
 
+/// The centre pixel of `r`.
+fn centre(r: IRect) -> IVec2 {
+    IVec2::new(r.left + r.width() / 2, r.top + r.height() / 2)
+}
+
+/// `place_bubble` the way the shell uses it: mid-screen the tail tip lands exactly on the
+/// anchor; at the very top there is no room above Rocky and the bubble flips below him.
 fn probe_bubble(work: IRect) -> (i32, String) {
-    let img = render_bubble("Hello! I am Rocky. Fist my bump!", 2);
-    let anchor = IVec2::new(work.left + work.width() / 2, work.bottom - 200);
-    let rect = img.screen_rect(anchor, work);
+    let text = "Hello! I am Rocky. Fist my bump!";
+    let mid = IVec2::new(work.left + work.width() / 2, work.bottom - 200);
+    let top = IVec2::new(mid.x, work.top + 4);
+    let normal = place_bubble(text, 2, mid, work);
+    let flipped = place_bubble(text, 2, top, work);
     let mut o = Overlay::new(Kind::Bubble, std::ptr::null_mut());
-    let ok = o.present(&img.canvas, rect.top_left());
+    let ok = o.present(&normal.image.canvas, normal.rect.top_left())
+        && o.present(&flipped.image.canvas, flipped.rect.top_left());
     o.destroy();
-    let inside = work.contains_rect(&rect);
+    let on_anchor = !normal.tail_up && normal.rect.top_left() + normal.image.tail_tip == mid;
+    let inside = work.contains_rect(&normal.rect) && work.contains_rect(&flipped.rect);
+    let pass = ok && on_anchor && flipped.tail_up && inside;
     (
-        if ok && inside { 0 } else { 1 },
+        i32::from(!pass),
         format!(
-            "render_bubble {}x{} tail=({},{}) in_work_area={inside} UpdateLayeredWindow={ok}",
-            img.canvas.w, img.canvas.h, img.tail_tip.x, img.tail_tip.y
+            "place_bubble {}x{} tip_on_anchor={on_anchor} flips_below_at_top={} in_work_area={inside} UpdateLayeredWindow={ok}",
+            normal.image.canvas.w, normal.image.canvas.h, flipped.tail_up
         ),
     )
 }
@@ -477,24 +487,42 @@ fn probe_panel(work: IRect) -> (i32, String) {
     };
     let scale = 2;
     let view = PanelView::layout(&model, scale);
+    let chip = view.chip_rect(0).map(|c| view.hit_target(centre(c)));
+    let close = view.hit_target(centre(view.close_rect()));
     let mut canvas = Canvas::default();
-    view.render(Some(1), &mut canvas);
-    let hit = view
-        .chip_rect(0)
-        .map(|c| view.hit(IVec2::new(c.left + c.width() / 2, c.top + c.height() / 2)));
+    view.render_target(close, &mut canvas);
     let ghost = view.render_ghost(0);
-    let chrome = PanelChrome::new(view.size(), scale);
-    let rect = chrome.screen_rect(view.screen_rect(model.anchor, work), work);
-    let mut window = Canvas::default();
-    chrome.compose(&canvas, false, &mut window);
+    let rect = view.screen_rect(model.anchor, work);
     let mut o = Overlay::new(Kind::Panel, std::ptr::null_mut());
-    let ok = o.present(&window, rect.top_left());
+    let ok = o.present(&canvas, rect.top_left());
     o.destroy();
-    let pass = ok && hit == Some(Some(0)) && ghost.w > 0;
+
+    // The golden glow Rocky gets while that chip is dragged over him.
+    let sprites = Sprites::load();
+    let frame = sprites.frame(AnimKey::default(), 0);
+    let (mut plain, mut glow) = (Canvas::default(), Canvas::default());
+    render_rocky(frame, scale, &mut plain);
+    render_rocky_glow(frame, scale, true, &mut glow);
+    let ring_px = glow
+        .px
+        .chunks_exact(4)
+        .zip(plain.px.chunks_exact(4))
+        .filter(|(a, b)| a != b)
+        .count();
+    let mut rocky = Overlay::new(Kind::Rocky, std::ptr::null_mut());
+    let glow_ok = rocky.present(&glow, IVec2::new(work.left + 40, work.top + 40));
+    rocky.destroy();
+
+    let pass = ok
+        && glow_ok
+        && ring_px > 0
+        && chip == Some(Some(HitTarget::Chip(0)))
+        && close == Some(HitTarget::Close)
+        && ghost.w > 0;
     (
-        if pass { 0 } else { 1 },
+        i32::from(!pass),
         format!(
-            "layout {}x{} hit(chip0)={hit:?} ghost={}x{} UpdateLayeredWindow={ok}",
+            "layout {}x{} hit(chip0)={chip:?} hit(close)={close:?} ghost={}x{} glow_ring_px={ring_px} UpdateLayeredWindow(panel)={ok} UpdateLayeredWindow(glow)={glow_ok}",
             view.size().x,
             view.size().y,
             ghost.w,
