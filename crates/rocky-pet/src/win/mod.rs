@@ -6,7 +6,8 @@
 //! | [`app`] | `App`: owns every window and subsystem, feeds `Input`s to `Pet`, applies `Output`s; the message loop |
 //! | [`windows`] | window classes, the controller window, `Overlay` (a layered popup + its surface) |
 //! | [`surface`] | `LayeredSurface`: a top-down 32-bpp premultiplied DIB section + `UpdateLayeredWindow` |
-//! | [`input`] | Rocky's click / drag / right-click, the panel's hover / pick / drag-to-Rocky / close |
+//! | [`input`] | Rocky's click / drag / right-click / hover-petting, the panel's hover / pick / drag-to-Rocky / close |
+//! | [`ship_win`] | Rocky's ship *Blip-A*: the movable, minimizable trophy-shelf window |
 //! | [`tray`], [`menu`] | `Shell_NotifyIconW` v4 icon + balloons; the shared `TrackPopupMenuEx` menu |
 //! | [`settings_dlg`] | the modeless native Settings window (common controls) |
 //! | [`hotkey`], [`autostart`] | `RegisterHotKey`; the `HKCU\...\Run` entry |
@@ -27,6 +28,7 @@ pub mod panic;
 pub mod paths;
 pub mod selftest;
 pub mod settings_dlg;
+pub mod ship_win;
 pub mod single_instance;
 pub mod surface;
 pub mod tray;

@@ -4,10 +4,10 @@
 use std::fmt::Write as _;
 use std::time::Instant;
 
-use rocky_core::gfx::render_rocky;
+use rocky_core::gfx::{render_rocky, render_rocky_fx, render_rocky_glow};
 use rocky_core::{
-    AnimClock, AnimState, Canvas, IRect, Input, Mixer, Monitor, Output, PersistedState, Pet,
-    Settings, Sprites, VERSION,
+    AnimClock, AnimKey, AnimState, Canvas, IRect, Input, Mixer, Monitor, Output, PersistedState,
+    Pet, Settings, Sprites, VERSION,
 };
 
 /// Process exit code of a probe that hit a Phase 0 `todo!()` stub of rocky-core.
@@ -173,6 +173,8 @@ pub fn core_checks(report: &mut Report) {
         ),
     );
 
+    sparkle_check(report, &sprites);
+
     let mut mixer = Mixer::new();
     mixer.set_master(0.5);
     let mut block = [1i16; 1024];
@@ -193,6 +195,39 @@ pub fn core_checks(report: &mut Report) {
             "settings_bytes={} state_bytes={}",
             json.len(),
             state_json.len()
+        ),
+    );
+}
+
+/// The warm-petting sparkles (`render_rocky_fx`): at heat 0.75 they light pixels around
+/// Rocky at every phase of their twinkle, never touch Rocky himself, and at 0 the render is
+/// exactly the plain one.
+fn sparkle_check(report: &mut Report, sprites: &Sprites) {
+    let frame = sprites.frame(AnimKey::default(), 0);
+    let scale = 2;
+    let (mut plain, mut lit) = (Canvas::default(), Canvas::default());
+    render_rocky_glow(frame, scale, false, &mut plain);
+    let mut per_phase = Vec::new();
+    let mut body_untouched = true;
+    for phase_ms in [0u64, 150, 300, 450, 600, 750] {
+        render_rocky_fx(frame, scale, false, 0.75, phase_ms, &mut lit);
+        let mut sparkle_px = 0;
+        for (a, b) in lit.px.chunks_exact(4).zip(plain.px.chunks_exact(4)) {
+            if a != b {
+                sparkle_px += 1;
+                body_untouched &= b[3] == 0;
+            }
+        }
+        per_phase.push(sparkle_px);
+    }
+    render_rocky_fx(frame, scale, false, 0.0, 300, &mut lit);
+    let off_is_plain = lit == plain;
+    let min = per_phase.iter().copied().min().unwrap_or(0);
+    report.require(
+        "core.sparkle",
+        min > 0 && body_untouched && off_is_plain,
+        format!(
+            "render_rocky_fx(sparkle=0.75) px_per_phase={per_phase:?} body_untouched={body_untouched} off_is_plain={off_is_plain}"
         ),
     );
 }
@@ -242,6 +277,7 @@ mod tests {
                 "core.sprites",
                 "core.pet",
                 "core.render",
+                "core.sparkle",
                 "core.mixer",
                 "core.json"
             ]

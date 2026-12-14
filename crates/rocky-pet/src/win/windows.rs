@@ -7,6 +7,7 @@
 //! | Rocky | `LAYERED \| TOPMOST \| TOOLWINDOW \| NOACTIVATE` (alpha-0 pixels click through) |
 //! | Panel | same as Rocky |
 //! | Bubble, Prop, drag Ghost | same + `TRANSPARENT` (fully click-through) |
+//! | Ship (*Blip-A*) | `LAYERED \| TOOLWINDOW`: a normal, activatable app window below every topmost overlay, so Rocky perches *on* its roof; no taskbar button |
 
 use std::ptr::{null, null_mut};
 
@@ -16,11 +17,11 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Gdi::{COLOR_BTNFACE, HBRUSH};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CS_DBLCLKS, CreateWindowExW, DestroyWindow, GWLP_USERDATA, GetWindowLongPtrW, HICON,
-    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsWindow, LoadCursorW, RegisterClassExW, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, WM_APP, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CS_DBLCLKS, CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GWLP_USERDATA, GetWindowLongPtrW,
+    HICON, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsWindow, IsWindowVisible, LoadCursorW,
+    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows_sys::core::{PCWSTR, w};
 
@@ -50,6 +51,7 @@ pub enum Kind {
     Prop = 5,
     Ghost = 6,
     Settings = 7,
+    Ship = 8,
 }
 
 impl Kind {
@@ -64,6 +66,7 @@ impl Kind {
             Kind::Prop,
             Kind::Ghost,
             Kind::Settings,
+            Kind::Ship,
         ]
         .into_iter()
         .find(|k| *k as isize == v)
@@ -77,6 +80,8 @@ impl Kind {
             Kind::Bubble | Kind::Prop | Kind::Ghost => base | WS_EX_TRANSPARENT,
             Kind::Controller => WS_EX_TOOLWINDOW,
             Kind::Settings => 0,
+            // Not topmost (Rocky and his props stay above it), and it may take focus (Esc).
+            Kind::Ship => WS_EX_LAYERED | WS_EX_TOOLWINDOW,
         }
     }
 }
@@ -177,6 +182,7 @@ impl Overlay {
             Kind::Bubble => (OVERLAY_CLASS, w!("Rocky says")),
             Kind::Panel => (OVERLAY_CLASS, w!("Rocky asks")),
             Kind::Prop => (OVERLAY_CLASS, w!("Xenonite")),
+            Kind::Ship => (OVERLAY_CLASS, w!("Blip-A")),
             _ => (OVERLAY_CLASS, w!("RockyPet")),
         };
         Self {
@@ -185,6 +191,18 @@ impl Overlay {
             visible: false,
             rect: IRect::default(),
         }
+    }
+
+    /// The window's live extended style (`GWL_EXSTYLE`), 0 if it is gone.
+    pub fn ex_style(&self) -> u32 {
+        // SAFETY: reading a window long of any HWND; a dead one yields 0.
+        unsafe { GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE) as u32 }
+    }
+
+    /// `IsWindowVisible`: what the OS says, not our `visible` flag.
+    pub fn os_visible(&self) -> bool {
+        // SAFETY: any HWND value is accepted.
+        !self.hwnd.is_null() && unsafe { IsWindowVisible(self.hwnd) } != 0
     }
 
     pub fn is_valid(&self) -> bool {

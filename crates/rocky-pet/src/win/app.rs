@@ -15,7 +15,7 @@ use std::ptr::null_mut;
 use std::time::{Instant, SystemTime};
 
 use rocky_core::anim::{head_anchor, sprite_rect};
-use rocky_core::gfx::{render_prop, render_rocky_glow};
+use rocky_core::gfx::{render_prop, render_rocky_fx};
 use rocky_core::{
     AnimClock, AnimKey, Canvas, Frame, IRect, IVec2, Input, Monitor, Output, PanelModel, Pet, Prop,
     Settings, Sprites,
@@ -38,6 +38,7 @@ use super::audio_out::{AudioCmd, AudioOut};
 use super::hotkey::{self, Hotkeys};
 use super::input::PanelWin;
 use super::settings_dlg::SettingsDlg;
+use super::ship_win::ShipWin;
 use super::single_instance::{self, Instance};
 use super::tray::{self, Tray};
 use super::util::{cursor_pos, debug_log, loword, wparam_point};
@@ -50,6 +51,7 @@ use crate::cli::Opts;
 use crate::gesture::Gesture;
 use crate::menu_model::{self, TrayState};
 use crate::persist::{self, DataPaths, Store};
+use crate::petting::StrokeDetector;
 use crate::screen::{FALLBACK_MONITOR, monitor_at, scale_at};
 use crate::timing::{
     DEFAULT_TICK_HZ, POLL_MS, TOPMOST_EVERY_POLLS, TickClock, interval_ms, seed, unix_ms,
@@ -101,17 +103,22 @@ pub enum Reply {
 /// Rocky's own window.
 pub struct RockyWin {
     pub win: Overlay,
-    canvas: Canvas,
+    pub(super) canvas: Canvas,
     clock: AnimClock,
-    /// Last frame drawn (by address), its scale and glow, to skip identical repaints.
+    /// Last frame drawn (by address), its scale and glow, to skip identical repaints
+    /// (never skipped while sparkles twinkle).
     last: Option<(*const Frame, u32, bool)>,
     /// The animation frame on screen, to redraw it at once when only the glow changes.
     shown: Option<(AnimKey, u32)>,
     /// The golden drop-hover glow: a panel chip is being dragged over Rocky.
     pub glow: bool,
+    /// Warm-petting sparkles, 0.0 (off) ..= 1.0 (`Output::SetPetSparkle`).
+    pub sparkle: f32,
     pub foot: IVec2,
     pub scale: u32,
     pub gesture: Gesture,
+    /// Hover-petting: mouse moves over Rocky with no button held.
+    pub strokes: StrokeDetector,
 }
 
 /// Counters for the selftest's session probe and diagnostics.
@@ -121,6 +128,10 @@ pub struct Stats {
     /// `UpdateLayeredWindow` repaints of Rocky that succeeded / failed.
     pub presents: u64,
     pub present_failures: u64,
+    /// Title-bar drag steps of the ship window (each one a `ShipMoved`).
+    pub ship_moves: u64,
+    /// `RockyPetStroke`s sent.
+    pub pet_strokes: u64,
 }
 
 /// The speech bubble.
@@ -144,6 +155,8 @@ pub struct App {
     pub bubble: BubbleWin,
     pub panel: PanelWin,
     pub prop: Overlay,
+    /// Rocky's ship *Blip-A* (see `ship_win.rs`).
+    pub ship: ShipWin,
     pub tray: Tray,
     pub tray_state: TrayState,
     pub hotkeys: Hotkeys,
@@ -209,9 +222,11 @@ impl App {
                 last: None,
                 shown: None,
                 glow: false,
+                sparkle: 0.0,
                 foot: IVec2::ZERO,
                 scale: 2,
                 gesture: Gesture::new(),
+                strokes: StrokeDetector::new(),
             },
             bubble: BubbleWin {
                 win: Overlay::new(Kind::Bubble, ctl),
@@ -221,6 +236,7 @@ impl App {
             },
             panel: PanelWin::new(ctl),
             prop: Overlay::new(Kind::Prop, ctl),
+            ship: ShipWin::new(ctl),
             tray,
             tray_state: TrayState::default(),
             hotkeys: Hotkeys::default(),
@@ -256,8 +272,8 @@ impl App {
         }
     }
 
-    /// Milliseconds since start, for `AnimClock`.
-    fn mono_ms(&self) -> u64 {
+    /// Milliseconds since start, for `AnimClock`, sparkles and petting.
+    pub(super) fn mono_ms(&self) -> u64 {
         self.epoch.elapsed().as_millis() as u64
     }
 
@@ -274,6 +290,8 @@ impl App {
             self.panel.win.hwnd,
             self.panel.ghost.hwnd,
             self.prop.hwnd,
+            // An open Blip-A in front must never count as a fullscreen app.
+            self.ship.win.hwnd,
         ];
         if let Some(d) = &self.settings_dlg {
             v.push(d.hwnd);
@@ -341,8 +359,12 @@ impl App {
                 if s.muted != self.settings.muted {
                     self.audio.send(AudioCmd::SetMuted(s.muted));
                 }
+                let rescale = s.scale_override != self.settings.scale_override;
                 self.settings = s.clone();
                 self.store.queue_settings(s, Instant::now());
+                if rescale {
+                    self.ship_follow_screen();
+                }
             }
             Output::SaveState(s) => self.store.queue_state(s, Instant::now()),
             Output::OpenSettingsDialog => self.open_settings(),
@@ -354,12 +376,10 @@ impl App {
                 }
             }
             Output::Exit => self.shutdown(),
-            // The Blip-A ship window and the petting sparkle are wired by rust-ship-win32
-            // (`rocky_core::gfx::ship::ShipView`, `gfx::sprites::render_rocky_fx`).
-            Output::ShowShip(_)
-            | Output::UpdateShip(_)
-            | Output::HideShip
-            | Output::SetPetSparkle(_) => {}
+            Output::ShowShip(model) => self.show_ship(model),
+            Output::UpdateShip(model) => self.update_ship(model),
+            Output::HideShip => self.hide_ship(),
+            Output::SetPetSparkle(level) => self.set_pet_sparkle(level),
         }
     }
 
@@ -372,6 +392,7 @@ impl App {
             if self.rocky.gesture.is_active() {
                 self.cancel_rocky_gesture();
             }
+            self.rocky.strokes.reset();
             self.rocky.win.hide();
             return;
         }
@@ -383,8 +404,10 @@ impl App {
         let glow = self.drop_glow_over(rect);
         let frame = self.sprites.frame(anim, step);
         let key = (frame as *const Frame, scale, glow);
-        if self.rocky.last != Some(key) || !self.rocky.win.visible {
-            render_rocky_glow(frame, scale, glow, &mut self.rocky.canvas);
+        let sparkle = self.rocky.sparkle;
+        // Sparkles twinkle and drift with time: repaint every tick while there are any.
+        if self.rocky.last != Some(key) || !self.rocky.win.visible || sparkle > 0.0 {
+            render_rocky_fx(frame, scale, glow, sparkle, now, &mut self.rocky.canvas);
             let ok = self.rocky.win.present(&self.rocky.canvas, rect.top_left());
             self.count_present(ok);
             self.rocky.last = ok.then_some(key);
@@ -420,12 +443,40 @@ impl App {
             return;
         }
         self.rocky.glow = glow;
+        self.repaint_rocky();
+    }
+
+    /// `Output::SetPetSparkle`: start, change or stop the petting sparkles, redrawing the
+    /// frame on screen at once (so they also vanish without waiting for a tick).
+    fn set_pet_sparkle(&mut self, level: f32) {
+        let level = if level.is_finite() {
+            level.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        if level == self.rocky.sparkle {
+            return;
+        }
+        self.rocky.sparkle = level;
+        self.repaint_rocky();
+    }
+
+    /// Redraw the animation frame on screen with the current glow and sparkles.
+    fn repaint_rocky(&mut self) {
         let Some((anim, step)) = self.rocky.shown.filter(|_| self.rocky.win.visible) else {
             return;
         };
+        let now = self.mono_ms();
         let (frame, scale) = (self.sprites.frame(anim, step), self.rocky.scale);
-        let key = (frame as *const Frame, scale, glow);
-        render_rocky_glow(frame, scale, glow, &mut self.rocky.canvas);
+        let key = (frame as *const Frame, scale, self.rocky.glow);
+        render_rocky_fx(
+            frame,
+            scale,
+            self.rocky.glow,
+            self.rocky.sparkle,
+            now,
+            &mut self.rocky.canvas,
+        );
         let at = self.rocky.win.rect.top_left();
         let ok = self.rocky.win.present(&self.rocky.canvas, at);
         self.count_present(ok);
@@ -445,7 +496,7 @@ impl App {
         present_bubble(&mut self.bubble.win, placed);
     }
 
-    fn follow_bubble(&mut self) {
+    pub(super) fn follow_bubble(&mut self) {
         if let Some(offset) = self.bubble.follow
             && self.bubble.win.visible
         {
@@ -602,6 +653,7 @@ impl App {
         if force || found != self.monitors {
             self.monitors.clone_from(&found);
             self.feed(Input::MonitorsChanged(found));
+            self.ship_follow_screen();
         }
     }
 
@@ -654,6 +706,7 @@ impl App {
             d.destroy();
         }
         self.panel.destroy();
+        self.ship.destroy();
         self.rocky.win.destroy();
         self.bubble.win.destroy();
         self.prop.destroy();
@@ -668,6 +721,7 @@ impl App {
             Kind::Rocky => self.on_rocky(msg, wp, lp),
             Kind::Panel => self.on_panel(msg, wp, lp),
             Kind::Settings => self.on_settings(hwnd, msg, wp, lp),
+            Kind::Ship => self.on_ship(msg, wp, lp),
             Kind::Bubble | Kind::Prop | Kind::Ghost => Reply::Default,
         }
     }
@@ -710,6 +764,12 @@ pub fn route(kind: Option<Kind>, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             0
         }
         Err(NoApp::Busy) => {
+            if kind == Kind::Ship && msg == WM_CLOSE {
+                // Default handling would destroy the ship: minimize it once we are free.
+                // SAFETY: see above.
+                unsafe { PostMessageW(hwnd, WM_CLOSE, 0, 0) };
+                return 0;
+            }
             if kind == Kind::Controller {
                 let deferred = match msg {
                     WM_DISPLAYCHANGE | WM_DPICHANGED => Some((WM_APP_REFRESH_MONITORS, 0, 0)),

@@ -13,6 +13,8 @@
 //! | [`menu_model`] | the shared tray / right-click menu and the tray tooltip |
 //! | [`screen`] | monitor lookup, per-monitor sprite scale, the fullscreen rect rule |
 //! | [`bubble_place`] | speech-bubble placement (W3's `place_bubble`, memoised while following) |
+//! | [`ship_place`] | where the *Blip-A* ship window opens and how a drag keeps it on screen |
+//! | [`petting`] | hover-petting: cursor travel over Rocky -> throttled `RockyPetStroke`s |
 //! | [`crashlog`] | `crash.log` entry format |
 //! | [`selftest_core`] | the `--selftest` report and headless rocky-core checks |
 //!
@@ -35,9 +37,13 @@ mod menu_model;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod persist;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod petting;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod screen;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod selftest_core;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ship_place;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod timing;
 

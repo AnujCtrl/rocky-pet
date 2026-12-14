@@ -8,39 +8,45 @@
 //! icon, `RegisterHotKey`, the Run key and the headless rocky-core checks.
 //!
 //! Probes that need rocky-core code from W1-W3 (hotkey parser, bubble / panel / prop
-//! renderers, a full `App` session through the real message loop) each run in a child
-//! process (`--selftest-probe <name>`). A crash there cannot take the report down, and a
-//! Phase 0 `todo!()` stub is reported as `skip` (exit code 77) instead of a failure.
+//! renderers, a full `App` session through the real message loop, the *Blip-A* ship window
+//! driven end to end) each run in a child process (`--selftest-probe <name>`). A crash
+//! there cannot take the report down, and a Phase 0 `todo!()` stub is reported as `skip`
+//! (exit code 77) instead of a failure.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rocky_core::gfx::{
-    HitTarget, PanelView, place_bubble, render_prop, render_rocky, render_rocky_glow,
+    HitTarget, PanelView, ShipHit, place_bubble, render_prop, render_rocky, render_rocky_glow,
 };
+use rocky_core::io::TrophyId;
 use rocky_core::mind::hotkey::{from_hotkey_control, to_hotkey_control, to_win32_hotkey};
 use rocky_core::{
-    AnimKey, Canvas, ChipItem, IRect, IVec2, Input, MenuCmd, Mixer, PanelModel, PersistedState,
-    Prop, Settings, Sound, Sprites,
+    AnimKey, Canvas, ChipItem, IRect, IVec2, Input, MenuCmd, Mixer, Output, PanelModel,
+    PersistedState, Prop, Settings, Sound, Sprites,
 };
-use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_SHIFT};
-use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_SHIFT, VK_ESCAPE};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, IsWindow, PostMessageW, SendMessageW, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT,
+};
 
 use super::app::{self, App, init_common_controls, with_app};
 use super::audio_out::Device;
 use super::single_instance::{self, Instance};
 use super::tray::{self, Tray};
-use super::util::exe_path;
+use super::util::{exe_path, irect};
 use super::windows::{self as wins, Kind, Overlay};
 use super::{autostart, fullscreen, hotkey, monitors, panic, paths};
 use crate::persist::{self, DataPaths};
-use crate::screen::FALLBACK_MONITOR;
+use crate::screen::{FALLBACK_MONITOR, monitor_at};
 use crate::selftest_core::{EXIT_CORE_STUB, Report, Status, core_checks};
 
 /// Crash-isolated probes, in report order.
-pub const PROBES: [&str; 5] = ["hotkey", "bubble", "panel", "prop", "session"];
+pub const PROBES: [&str; 6] = ["hotkey", "bubble", "panel", "prop", "session", "ship"];
 /// Longest a probe may run before it is killed and reported as failed.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -268,6 +274,7 @@ fn windows_check(r: &mut Report, ctl: HWND, work: IRect) {
             canvas.alpha(0, 0),
         ),
     );
+    let rocky_style = style_check(Kind::Rocky, rocky.ex_style());
     rocky.restack(None);
     rocky.destroy();
 
@@ -279,10 +286,21 @@ fn windows_check(r: &mut Report, ctl: HWND, work: IRect) {
         }
     }
     let mut results = Vec::new();
-    for kind in [Kind::Bubble, Kind::Panel, Kind::Prop, Kind::Ghost] {
+    let mut styles_ok = rocky_style.0;
+    let mut styles = vec![rocky_style.1];
+    for kind in [
+        Kind::Bubble,
+        Kind::Panel,
+        Kind::Prop,
+        Kind::Ghost,
+        Kind::Ship,
+    ] {
         let mut o = Overlay::new(kind, ctl);
         let ok = o.is_valid() && o.present(&plain, IVec2::new(work.left + 40, work.top + 40));
         results.push(format!("{kind:?}={ok}"));
+        let (good, style) = style_check(kind, o.ex_style());
+        styles_ok &= good;
+        styles.push(style);
         o.destroy();
         if !ok {
             r.require("overlay_windows", false, results.join(" "));
@@ -290,6 +308,37 @@ fn windows_check(r: &mut Report, ctl: HWND, work: IRect) {
         }
     }
     r.ok("overlay_windows", results.join(" "));
+    r.require("window_styles", styles_ok, styles.join(" "));
+}
+
+/// Does a live window of `kind` have the extended styles it needs? Bubble, prop and drag
+/// ghost are fully click-through (`TRANSPARENT`); the panel takes clicks; Blip-A is a plain
+/// layered tool window (not topmost, so Rocky stays above it, and activatable for `Esc`).
+fn style_check(kind: Kind, ex: u32) -> (bool, String) {
+    let has = |bit: u32| ex & bit != 0;
+    let layered = has(WS_EX_LAYERED) && has(WS_EX_TOOLWINDOW);
+    let good = layered
+        && match kind {
+            Kind::Bubble | Kind::Prop | Kind::Ghost => has(WS_EX_TRANSPARENT) && has(WS_EX_TOPMOST),
+            Kind::Rocky | Kind::Panel => !has(WS_EX_TRANSPARENT) && has(WS_EX_TOPMOST),
+            Kind::Ship => !has(WS_EX_TRANSPARENT) && !has(WS_EX_TOPMOST) && !has(WS_EX_NOACTIVATE),
+            Kind::Controller | Kind::Settings => true,
+        };
+    let flag = |name: &str, bit: u32| {
+        if has(bit) {
+            format!("+{name}")
+        } else {
+            String::new()
+        }
+    };
+    (
+        good,
+        format!(
+            "{kind:?}=0x{ex:x}{}{}",
+            flag("click_through", WS_EX_TRANSPARENT),
+            flag("topmost", WS_EX_TOPMOST)
+        ),
+    )
 }
 
 fn audio_check(r: &mut Report) {
@@ -414,6 +463,7 @@ pub fn run_probe(name: &str) -> i32 {
         "panel" => probe_panel(work),
         "prop" => probe_prop(work),
         "session" => probe_session(data),
+        "ship" => probe_ship(data),
         other => (1, format!("unknown probe {other:?}")),
     };
     println!("{detail}");
@@ -550,8 +600,16 @@ fn probe_prop(work: IRect) -> (i32, String) {
     for (name, prop) in [("ladder", ladder), ("zipline", zip)] {
         let (canvas, rect) = render_prop(&prop, 2);
         let ok = o.present(&canvas, rect.top_left());
-        pass &= ok && canvas.size() == rect.size();
-        parts.push(format!("{name} {}x{} ULW={ok}", canvas.w, canvas.h));
+        // Ladders and ziplines must never eat a click: the OS passes every one through.
+        let click_through = o.ex_style() & WS_EX_TRANSPARENT != 0;
+        let shown = o.os_visible();
+        o.hide();
+        let hidden = !o.os_visible();
+        pass &= ok && canvas.size() == rect.size() && click_through && shown && hidden;
+        parts.push(format!(
+            "{name} {}x{} ULW={ok} click_through={click_through} hides={hidden}",
+            canvas.w, canvas.h
+        ));
     }
     o.destroy();
     (i32::from(!pass), parts.join(", "))
@@ -622,4 +680,388 @@ fn probe_session(data: DataPaths) -> (i32, String) {
         && tray_removed
         && matches!(dialog, Some(Ok(_)));
     (i32::from(!pass), detail)
+}
+
+/// Window-local `p` packed into a mouse message's `LPARAM`.
+fn mouse_lparam(p: IVec2) -> LPARAM {
+    ((u32::from(p.y as u16) << 16) | u32::from(p.x as u16)) as LPARAM
+}
+
+/// Deliver a mouse or key message to one of our windows, the way `DispatchMessageW` would
+/// (no `App` borrow may be held).
+fn send(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
+    // SAFETY: our own window on this thread; plain values, no pointers.
+    unsafe { SendMessageW(hwnd, msg, wp, lp) };
+}
+
+/// A left click at window-local `p`.
+fn click(hwnd: HWND, p: IVec2) {
+    send(hwnd, WM_LBUTTONDOWN, 1, mouse_lparam(p));
+    send(hwnd, WM_LBUTTONUP, 0, mouse_lparam(p));
+}
+
+/// The window's rectangle as the OS has it.
+fn os_rect(hwnd: HWND) -> IRect {
+    let mut r = RECT {
+        left: 0,
+        top: 0,
+        right: 0,
+        bottom: 0,
+    };
+    // SAFETY: valid out pointer; a dead window leaves it zeroed.
+    unsafe { GetWindowRect(hwnd, &mut r) };
+    irect(&r)
+}
+
+/// Feeds simulated 30 Hz ticks to the installed `App` (the timers are never pumped here,
+/// so the probe owns time).
+struct SimTicks {
+    now_ms: u64,
+}
+
+impl SimTicks {
+    fn run(&mut self, n: u32) {
+        let _ = with_app(|a| {
+            for _ in 0..n {
+                self.now_ms += 33;
+                a.feed(Input::Tick {
+                    dt_ms: 33,
+                    now_ms: self.now_ms,
+                });
+            }
+        });
+    }
+
+    /// Tick until `done` holds (checked after every tick), at most `max` ticks.
+    fn until(&mut self, max: u32, mut done: impl FnMut(&App) -> bool) -> Option<u32> {
+        (1..=max).find(|_| {
+            self.run(1);
+            with_app(|a| done(a)).unwrap_or(false)
+        })
+    }
+}
+
+/// Opaque pixels of a canvas.
+fn opaque_px(c: &Canvas) -> usize {
+    c.px.chunks_exact(4).filter(|p| p[3] != 0).count()
+}
+
+/// Rocky's ship *Blip-A* end to end through a real `App`, driven by the same window
+/// messages a user produces:
+///
+/// 1. `OpenShip` -> `ShowShip`: one `UpdateLayeredWindow`, on screen, a layered tool window
+///    below the topmost overlays, inside the work area, reported to the core (`ShipOpened`
+///    gives it a hull roof) and ignored by the fullscreen probe.
+/// 2. Hover and click: the trophy / `[–]` / title-bar hit tests, hover repaints only on
+///    change, a trophy click makes Rocky talk.
+/// 3. "Call Rocky": he builds a Xenonite ladder (a click-through prop window) and climbs
+///    onto the roof; the ladder is hidden on arrival (`HideProp`).
+/// 4. Title-bar drag: the window and the roof move (`ShipMoved`), Rocky rides along.
+/// 5. Hover-petting strokes and the sparkle render path.
+/// 6. `[–]`: hidden to the tray, the roof is gone, Rocky drops back onto the taskbar.
+/// 7. Re-open where it was, then `Esc` and Alt+F4 tuck it away without destroying it.
+fn probe_ship(data: DataPaths) -> (i32, String) {
+    // A returning user: no first-run intro to wait for.
+    let now_s = crate::timing::unix_ms(std::time::SystemTime::now()) / 1000;
+    let state = PersistedState {
+        first_run: false,
+        last_seen_epoch_s: now_s,
+        ..Default::default()
+    };
+    let _ = std::fs::create_dir_all(&data.dir);
+    let _ = std::fs::write(&data.state, state.to_json_pretty());
+    let app = match App::create(data) {
+        Ok(a) => a,
+        Err(e) => return (1, format!("App::create: {e}")),
+    };
+    app::install(app);
+    let _ = with_app(App::start);
+    let mut t = SimTicks {
+        now_ms: now_s * 1000,
+    };
+    let result = ship_steps(&mut t);
+    let _ = with_app(|a| a.feed(Input::QuitRequested));
+    let exited = app::uninstall().is_some_and(|a| a.is_exiting());
+    match result {
+        Ok(detail) if exited => (0, detail),
+        Ok(detail) => (1, format!("{detail} exit=false")),
+        Err(why) => (1, why),
+    }
+}
+
+/// [`probe_ship`]'s steps; `Err` names the first one that failed, with what it saw.
+fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
+    // Rocky lands on the floor of the first monitor.
+    t.run(120);
+
+    // 1. Open.
+    let _ = with_app(|a| a.feed(Input::MenuAction(MenuCmd::OpenShip)));
+    let opened = with_app(|a| {
+        let w = &a.ship.win;
+        let work = monitor_at(&a.monitors, w.rect.top_left()).work;
+        let roof = a.pet.body().ship_roof().map(|p| p.y);
+        let style = style_check(Kind::Ship, w.ex_style());
+        (
+            w.hwnd,
+            w.rect,
+            w.os_visible(),
+            work,
+            roof,
+            a.pet.is_ship_open(),
+            a.ship.presents,
+            a.ship.present_failures,
+            style,
+            a.own_windows().contains(&w.hwnd),
+            a.rocky.win.hwnd,
+        )
+    })
+    .map_err(|e| format!("app {e:?}"))?;
+    let (ship, rect, visible, work, roof, core_open, presents, failures, style, ignored, rocky) =
+        opened;
+    let opened_ok = visible
+        && core_open
+        && presents >= 1
+        && failures == 0
+        && style.0
+        && ignored
+        && work.contains_rect(&rect)
+        && os_rect(ship) == rect
+        && roof == Some(rect.top as f32);
+    let mut detail = format!(
+        "open: ULW={} visible={visible} rect={}x{}@({},{}) in_work={} roof={roof:?} {} fullscreen_ignored={ignored}",
+        presents >= 1 && failures == 0,
+        rect.width(),
+        rect.height(),
+        rect.left,
+        rect.top,
+        work.contains_rect(&rect),
+        style.1,
+    );
+    if !opened_ok {
+        return Err(detail);
+    }
+
+    // 2. Hit tests, hover, a trophy click.
+    let targets = with_app(|a| {
+        a.ship.view().map(|v| {
+            let at = |hit| v.hit_rect(hit).map(centre).unwrap_or(IVec2::new(-1, -1));
+            let header = v.hit_rect(ShipHit::TitleBar).unwrap_or_default();
+            (
+                at(ShipHit::Trophy(TrophyId::AstrophageVial)),
+                at(ShipHit::Minimize),
+                at(ShipHit::CallRocky),
+                IVec2::new(header.left + 24, header.top + header.height() / 2),
+            )
+        })
+    })
+    .ok()
+    .flatten()
+    .ok_or("no ship layout")?;
+    let (trophy_at, minimize_at, call_at, title_at) = targets;
+    let hits = with_app(|a| {
+        (
+            a.ship.target_at(trophy_at),
+            a.ship.target_at(minimize_at),
+            a.ship.target_at(title_at),
+        )
+    })
+    .map_err(|e| format!("app {e:?}"))?;
+    let presents_before = with_app(|a| a.ship.presents).unwrap_or(0);
+    send(ship, WM_MOUSEMOVE, 0, mouse_lparam(trophy_at));
+    send(
+        ship,
+        WM_MOUSEMOVE,
+        0,
+        mouse_lparam(trophy_at + IVec2::new(1, 0)),
+    );
+    let (hover, hover_repaints) =
+        with_app(|a| (a.ship.hover, a.ship.presents - presents_before)).unwrap_or((None, 0));
+    click(ship, trophy_at);
+    let bubble = with_app(|a| a.bubble.win.visible).unwrap_or(false);
+    let hits_ok =
+        hits == (
+            Some(ShipHit::Trophy(TrophyId::AstrophageVial)),
+            Some(ShipHit::Minimize),
+            Some(ShipHit::TitleBar),
+        ) && hover == Some(ShipHit::Trophy(TrophyId::AstrophageVial))
+            && hover_repaints == 1
+            && bubble;
+    detail += &format!(
+        " | hit: trophy={:?} minimize={:?} title={:?} hover_repaints={hover_repaints} trophy_click_bubble={bubble}",
+        hits.0, hits.1, hits.2
+    );
+    if !hits_ok {
+        return Err(detail);
+    }
+
+    // 3. Call Rocky: a click-through ladder, then Rocky on the roof and the ladder gone.
+    click(ship, call_at);
+    let (mut ladder_seen, mut ladder_click_through) = (false, true);
+    let climbed = t.until(900, |a| {
+        if a.prop.visible {
+            ladder_seen = true;
+            ladder_click_through &= a.prop.ex_style() & WS_EX_TRANSPARENT != 0;
+        }
+        a.pet.body().is_on_ship()
+    });
+    t.run(2);
+    let (prop_hidden, foot, ship_top) = with_app(|a| {
+        (
+            !a.prop.os_visible() && !a.prop.visible,
+            a.rocky.foot,
+            a.ship.win.rect.top,
+        )
+    })
+    .map_err(|e| format!("app {e:?}"))?;
+    let climb_ok = climbed.is_some()
+        && ladder_seen
+        && ladder_click_through
+        && prop_hidden
+        && foot.y == ship_top;
+    detail += &format!(
+        " | climb: ticks={climbed:?} ladder_seen={ladder_seen} ladder_click_through={ladder_click_through} ladder_hidden_after={prop_hidden} rocky_on_roof={}",
+        foot.y == ship_top
+    );
+    if !climb_ok {
+        return Err(detail);
+    }
+
+    // 4. Drag the hull by its title bar, two steps towards the screen centre.
+    let toward = if centre(rect).x < work.left + work.width() / 2 {
+        80
+    } else {
+        -80
+    };
+    let step = IVec2::new(toward, -30);
+    let (before, foot_before) =
+        with_app(|a| (a.ship.win.rect, a.rocky.foot)).map_err(|e| format!("app {e:?}"))?;
+    send(ship, WM_LBUTTONDOWN, 1, mouse_lparam(title_at));
+    // The window follows the cursor, so each step is the same window-local offset.
+    send(ship, WM_MOUSEMOVE, 1, mouse_lparam(title_at + step));
+    send(ship, WM_MOUSEMOVE, 1, mouse_lparam(title_at + step));
+    send(ship, WM_LBUTTONUP, 0, mouse_lparam(title_at + IVec2::ZERO));
+    let dragged = with_app(|a| {
+        (
+            a.ship.win.rect,
+            a.stats.ship_moves,
+            a.pet.body().ship_roof().map(|p| p.y),
+            a.pet.body().is_on_ship(),
+            a.rocky.foot,
+            a.rocky.win.rect,
+            a.ship.grab.is_none(),
+        )
+    })
+    .map_err(|e| format!("app {e:?}"))?;
+    let (after, moves, roof, aboard, foot_after, rocky_rect, released) = dragged;
+    let moved = after.top_left() - before.top_left();
+    let rode = foot_after - foot_before == moved && foot_after.y == after.top;
+    let drag_ok = moved == step * 2
+        && moves == 2
+        && released
+        && os_rect(ship) == after
+        && roof == Some(after.top as f32)
+        && aboard
+        && rode
+        && os_rect(rocky) == rocky_rect;
+    detail += &format!(
+        " | drag: moved=({},{}) ShipMoved={moves} roof_follows={} rocky_rides_along={rode}",
+        moved.x,
+        moved.y,
+        roof == Some(after.top as f32)
+    );
+    if !drag_ok {
+        return Err(detail);
+    }
+
+    // 5. Hover-petting: rub across Rocky (real time: the shell throttles strokes), then
+    //    the sparkle render path itself.
+    let rub_at = with_app(|a| centre(IRect::from_pos_size(IVec2::ZERO, a.rocky.win.rect.size())))
+        .map_err(|e| format!("app {e:?}"))?;
+    for i in 0..12 {
+        let x = if i % 2 == 0 { -12 } else { 12 };
+        send(
+            rocky,
+            WM_MOUSEMOVE,
+            0,
+            mouse_lparam(rub_at + IVec2::new(x, 0)),
+        );
+        std::thread::sleep(Duration::from_millis(125));
+        t.run(4);
+    }
+    let (strokes, core_sparkle) =
+        with_app(|a| (a.stats.pet_strokes, a.rocky.sparkle)).unwrap_or((0, 0.0));
+    let sparkle_px = with_app(|a| {
+        let plain = opaque_px(&a.rocky.canvas);
+        a.apply(Output::SetPetSparkle(0.8));
+        let lit = opaque_px(&a.rocky.canvas);
+        a.apply(Output::SetPetSparkle(0.0));
+        let off = opaque_px(&a.rocky.canvas);
+        (lit.saturating_sub(off), plain >= off)
+    })
+    .map_err(|e| format!("app {e:?}"))?;
+    let pet_ok = strokes >= 3 && sparkle_px.0 > 0;
+    detail += &format!(
+        " | pet: strokes={strokes} core_sparkle={core_sparkle:.2} sparkle_px={}",
+        sparkle_px.0
+    );
+    if !pet_ok {
+        return Err(detail);
+    }
+
+    // 6. Minimize with `[–]`: hidden, the roof gone, Rocky back on the taskbar.
+    let floor = work.bottom;
+    let aboard = with_app(|a| a.pet.body().is_on_ship()).unwrap_or(false);
+    click(ship, minimize_at);
+    let tucked = with_app(|a| {
+        (
+            !a.ship.win.os_visible() && !a.ship.is_open(),
+            !a.pet.is_ship_open() && a.pet.body().ship_roof().is_none(),
+        )
+    })
+    .map_err(|e| format!("app {e:?}"))?;
+    let landed = t.until(200, |a| {
+        a.rocky.foot.y == floor && !a.pet.body().is_on_ship() && a.rocky.win.visible
+    });
+    let min_ok = tucked.0 && tucked.1 && landed.is_some();
+    detail += &format!(
+        " | minimize: hidden={} roof_gone={} was_aboard={aboard} dropped_to_taskbar={}",
+        tucked.0,
+        tucked.1,
+        landed.is_some()
+    );
+    if !min_ok {
+        return Err(detail);
+    }
+
+    // 7. Re-open where it was left, then Esc and Alt+F4 (WM_CLOSE) tuck it away again.
+    let reopen = |key: u32| -> Result<(IRect, bool, bool), String> {
+        let _ = with_app(|a| a.feed(Input::MenuAction(MenuCmd::OpenShip)));
+        let shown = with_app(|a| (a.ship.win.rect, a.ship.win.os_visible()))
+            .map_err(|e| format!("app {e:?}"))?;
+        if key == WM_KEYDOWN {
+            send(ship, WM_KEYDOWN, usize::from(VK_ESCAPE), 0);
+        } else {
+            send(ship, WM_CLOSE, 0, 0);
+        }
+        // SAFETY: IsWindow accepts any value.
+        let alive = unsafe { IsWindow(ship) } != 0;
+        let hidden =
+            with_app(|a| !a.ship.win.os_visible() && !a.pet.is_ship_open()).unwrap_or(false);
+        Ok((shown.0, shown.1 && hidden, alive))
+    };
+    let esc = reopen(WM_KEYDOWN)?;
+    let alt_f4 = reopen(WM_CLOSE)?;
+    let reopen_ok = esc.0 == after && esc.1 && alt_f4.1 && alt_f4.2;
+    detail += &format!(
+        " | reopen_in_place={} esc_hides={} alt_f4_hides={} window_kept={}",
+        esc.0 == after,
+        esc.1,
+        alt_f4.1,
+        alt_f4.2
+    );
+    let failures = with_app(|a| a.ship.present_failures).unwrap_or(1);
+    if !reopen_ok || failures != 0 {
+        return Err(format!("{detail} ship_present_failures={failures}"));
+    }
+    Ok(detail)
 }

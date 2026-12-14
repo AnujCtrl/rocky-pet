@@ -4,6 +4,9 @@
 //!   the press into a drag (`RockyDragStart/Move/End` with screen cursor positions),
 //!   otherwise release is a `RockyClick`. Right-click opens the shared menu. The window is
 //!   `WS_EX_NOACTIVATE` and answers `MA_NOACTIVATE`, so clicking Rocky never steals focus.
+//!   Moving the mouse over him with no button held is hover-petting: every
+//!   [`crate::petting::STROKE_MIN_TRAVEL_PX`] of cursor travel (at most every
+//!   [`crate::petting::STROKE_INTERVAL_MS`]) sends a `RockyPetStroke`.
 //! * **Panel**: hover highlights a chip (`PanelHover`) or the close button, a click picks
 //!   a chip (`PanelPick`), a drag shows a click-through ghost chip under the cursor and
 //!   lights a golden glow around Rocky while it is over him; dropping it there sends
@@ -29,6 +32,10 @@ use super::windows::{Kind, Overlay};
 use crate::gesture::{Gesture, GestureEvent};
 use crate::screen::monitor_at;
 
+/// `MK_LBUTTON | MK_RBUTTON | MK_MBUTTON | MK_XBUTTON1 | MK_XBUTTON2` in a mouse message's
+/// `WPARAM` (their windows-sys feature, `Win32_System_SystemServices`, is not enabled).
+const MK_ANY_BUTTON: usize = 0x0001 | 0x0002 | 0x0010 | 0x0020 | 0x0040;
+
 /// `SM_CXDRAG` x `SM_CYDRAG` at `dpi` (the drag box on either side of the press point).
 pub fn drag_threshold(dpi: u32) -> IVec2 {
     // SAFETY: metric queries.
@@ -45,13 +52,13 @@ pub fn drag_threshold(dpi: u32) -> IVec2 {
     }
 }
 
-fn capture(hwnd: HWND) {
+pub(super) fn capture(hwnd: HWND) {
     // SAFETY: our window, during a button press.
     unsafe { SetCapture(hwnd) };
 }
 
 /// Release the mouse capture if `hwnd` holds it.
-fn release(hwnd: HWND) {
+pub(super) fn release(hwnd: HWND) {
     // SAFETY: capture queries on this thread.
     unsafe {
         if GetCapture() == hwnd {
@@ -65,18 +72,27 @@ impl App {
         drag_threshold(monitor_at(&self.monitors, p).dpi)
     }
 
-    pub(super) fn on_rocky(&mut self, msg: u32, _wp: WPARAM, lp: LPARAM) -> Reply {
+    pub(super) fn on_rocky(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) -> Reply {
         match msg {
             WM_LBUTTONDOWN => {
                 let p = cursor_pos();
                 let t = self.threshold_at(p);
+                self.rocky.strokes.reset();
                 self.rocky.gesture.press(p, t);
                 capture(self.rocky.win.hwnd);
                 Reply::Ret(0)
             }
             WM_MOUSEMOVE => {
-                if let Some(ev) = self.rocky.gesture.motion(cursor_pos()) {
-                    self.rocky_gesture(ev);
+                if self.rocky.gesture.is_active() || wp & MK_ANY_BUTTON != 0 {
+                    self.rocky.strokes.reset();
+                    if let Some(ev) = self.rocky.gesture.motion(cursor_pos()) {
+                        self.rocky_gesture(ev);
+                    }
+                } else {
+                    // Screen point from the message itself: Rocky walking under a still
+                    // cursor reports the same point again, which is no travel.
+                    let p = self.rocky.win.rect.top_left() + lparam_point(lp);
+                    self.hover_pet(p);
                 }
                 Reply::Ret(0)
             }
@@ -99,6 +115,17 @@ impl App {
                 Reply::Menu(cursor_pos())
             }
             _ => Reply::Default,
+        }
+    }
+
+    /// The cursor moved over Rocky to screen point `p` with no button held.
+    fn hover_pet(&mut self, p: IVec2) {
+        let now = self.mono_ms();
+        if self.rocky.strokes.motion(p, now) {
+            self.stats.pet_strokes += 1;
+            self.feed(Input::RockyPetStroke {
+                cursor: p.as_vec2(),
+            });
         }
     }
 

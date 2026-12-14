@@ -3,7 +3,7 @@
 #   just test      unit + golden tests (Linux)
 #   just clippy    rustfmt check + clippy for Linux and the Windows MSVC target
 #   just win       cross-build target/x86_64-pc-windows-gnu/release/RockyPet.exe
-#   just smoke     `just win`, then `RockyPet.exe --selftest` under wine in Xvfb
+#   just smoke     `just win`, then `RockyPet.exe --selftest` under wine in a 1080p Xvfb
 #   just wine      `just win`, then run Rocky under wine on your desktop
 #   just scene     render rocky-core's scene snapshots to PNG
 #
@@ -35,7 +35,7 @@ clippy:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --locked -- -D warnings
     rustup target add {{ msvc }} >/dev/null 2>&1 || true
-    cargo clippy --workspace --locked --target {{ msvc }} -- -D warnings
+    cargo clippy --workspace --all-targets --locked --target {{ msvc }} -- -D warnings
 
 # The Python tool tests (tools/ and the legacy app), if a Python env with pytest exists.
 pytest:
@@ -59,13 +59,15 @@ win: _gnu-toolchain
     ls -l "{{ exe }}"
 
 # Headless smoke test: `RockyPet.exe --selftest` under wine inside Xvfb (exit code = result).
+# The virtual screen is 1920x1080 (xvfb-run's default 640x480 is too small for Blip-A's
+# hull at 2x plus the head room Rocky needs on its roof).
 smoke: win
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p "{{ wineprefix }}"
     env -u WAYLAND_DISPLAY -u DISPLAY \
         WINEPREFIX="{{ wineprefix }}" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" \
-        xvfb-run -a sh -c 'wineboot -i >/dev/null 2>&1; wine "$1" --selftest; rc=$?; wineserver -k; exit $rc' sh "{{ exe }}"
+        xvfb-run -a -s "-screen 0 1920x1080x24" sh -c 'wineboot -i >/dev/null 2>&1; wine "$1" --selftest; rc=$?; wineserver -k; exit $rc' sh "{{ exe }}"
 
 # Run Rocky under wine on this desktop (Ctrl+C or the tray menu's Quit to stop).
 wine: win
