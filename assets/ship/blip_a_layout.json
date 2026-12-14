@@ -1,0 +1,78 @@
+{
+  "width": 760,
+  "height": 480,
+  "roof_y": 27,
+  "roof_left": 150,
+  "roof_right": 627,
+  "roof_front_y": 30.0,
+  "roof_back_y": 23.04,
+  "bay_rect": [
+    167,
+    117,
+    442,
+    311
+  ],
+  "bay_outline": [
+    [
+      173.0,
+      106.0
+    ],
+    [
+      603.0,
+      106.0
+    ],
+    [
+      619.0,
+      122.0
+    ],
+    [
+      619.0,
+      424.0
+    ],
+    [
+      603.0,
+      438.6
+    ],
+    [
+      173.0,
+      438.6
+    ],
+    [
+      157.0,
+      424.0
+    ],
+    [
+      157.0,
+      122.0
+    ]
+  ],
+  "bay_chamfer_px": 16,
+  "title_bar_rect": [
+    182,
+    70,
+    412,
+    25
+  ],
+  "png": "blip_a_hull.png",
+  "alpha": "straight (un-premultiplied); premultiply before UpdateLayeredWindow",
+  "camera": {
+    "projection": "orthographic",
+    "pitch_deg": 8.0,
+    "px_per_unit": 100.0
+  },
+  "trophy_size": 64,
+  "trophies": [
+    "trophies/astrophage_vial.png",
+    "trophies/xenonite_prism.png",
+    "trophies/tape_measure.png",
+    "trophies/hail_mary_model.png",
+    "trophies/friendship_badge.png",
+    "trophies/eridian_star_chart.png"
+  ],
+  "bay_mean_rgb": [
+    15.0,
+    15.0,
+    18.0
+  ],
+  "transparent_ratio": 0.1956
+}
