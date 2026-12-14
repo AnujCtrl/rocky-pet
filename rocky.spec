@@ -4,9 +4,9 @@ a = Analysis(
     ['src/rocky_pet/main.py'],
     pathex=['src'],
     binaries=[],
+    # Whole assets tree: idle.png, run.png, emotions/*.png, sounds/*.wav
     datas=[
-        ('src/rocky_pet/assets/idle.png', 'rocky_pet/assets'),
-        ('src/rocky_pet/assets/run.png', 'rocky_pet/assets'),
+        ('src/rocky_pet/assets', 'rocky_pet/assets'),
     ],
     hiddenimports=[
         'rocky_pet', 'rocky_pet.app', 'rocky_pet.audio',

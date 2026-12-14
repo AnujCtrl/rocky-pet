@@ -25,6 +25,13 @@ EMOTION_FPS = {
     "sad": 3,
 }
 
+EMOTION_ANIM = {
+    "happy": AnimState.HAPPY,
+    "excited": AnimState.EXCITED,
+    "curious": AnimState.CURIOUS,
+    "sad": AnimState.SAD,
+}
+
 
 class RockyApp:
     def __init__(self):
@@ -81,8 +88,10 @@ class RockyApp:
 
     def _start_intro(self):
         self.engine.set_state(State.INTRO)
-        self.rocky.set_anim(AnimState.IDLE, self._current_direction, EMOTION_FPS["happy"])
+        self._play_emotion_anim("excited")
         self.rocky.move_to(self.engine.x, self.engine.y)
+        # The engine stands still during INTRO; ticking just animates Rocky.
+        self._tick_timer.start()
         self.bubble.show_near(
             self.engine.x, self.engine.y - 40,
             "Hello! I am Rocky! I am friend!\nYou help me, I help you!\nGood good good!",
@@ -125,7 +134,7 @@ class RockyApp:
         elif state in (State.IDLE, State.ASKING):
             self.rocky.set_anim(AnimState.IDLE, self._current_direction, IDLE_FPS)
         elif state == State.INTRO:
-            self.rocky.set_anim(AnimState.IDLE, self._current_direction, EMOTION_FPS["happy"])
+            self._play_emotion_anim("excited")
         if state not in (State.ASKING, State.REACTING):
             self.panel.hide()
 
@@ -156,6 +165,7 @@ class RockyApp:
     def _ask_question(self):
         self._current_question = self.content.get_random_question()
         self.engine.set_state(State.ASKING)
+        self._play_emotion_anim("curious")
         self._play_emotion_sound("curious")
         self.bubble.show_near(
             self.engine.x, self.engine.y - 40,
@@ -179,14 +189,14 @@ class RockyApp:
             "You have gift for Rocky?!", duration_ms=0,
         )
         self._current_question = None
+        self._play_emotion_anim("curious")
         self._play_emotion_sound("curious")
         QTimer.singleShot(30000, self._dismiss_if_asking)
 
     def _show_quote(self):
         quote = self.content.get_random_quote()
         self.engine.set_state(State.QUOTING)
-        fps = EMOTION_FPS.get(quote.emotion, IDLE_FPS)
-        self.rocky.set_anim(AnimState.IDLE, self._current_direction, fps)
+        self._play_emotion_anim(quote.emotion)
         self._play_emotion_sound(quote.emotion)
         self.bubble.show_near(
             self.engine.x, self.engine.y - 40, quote.text, duration_ms=5000,
@@ -224,8 +234,7 @@ class RockyApp:
 
     def _react(self, emotion: str, text: str):
         self.engine.set_state(State.REACTING)
-        fps = EMOTION_FPS.get(emotion, IDLE_FPS)
-        self.rocky.set_anim(AnimState.IDLE, self._current_direction, fps)
+        self._play_emotion_anim(emotion)
         self._play_emotion_sound(emotion)
         self.bubble.show_near(
             self.engine.x, self.engine.y - 40, text, duration_ms=4000,
@@ -237,6 +246,14 @@ class RockyApp:
             self.panel.hide()
             self.bubble.hide()
             self.engine.set_state(State.ROAMING)
+
+    def _play_emotion_anim(self, emotion: str):
+        """Loop the emotion's own sheet if loaded, else speed up IDLE to suit it."""
+        fps = EMOTION_FPS.get(emotion, IDLE_FPS)
+        state = EMOTION_ANIM.get(emotion)
+        if state is None or not self.rocky.has_emotion(state):
+            state = AnimState.IDLE
+        self.rocky.set_anim(state, self._current_direction, fps)
 
     def _play_emotion_sound(self, emotion: str):
         try:
