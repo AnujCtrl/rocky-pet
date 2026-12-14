@@ -7,8 +7,10 @@ pub mod companion;
 pub mod content;
 pub mod hotkey;
 
-pub use bond::FriendshipBond;
-pub use brain::{Brain, BrainState};
-pub use companion::{CompanionEvent, CompanionManager};
-pub use content::ContentDb;
-pub use hotkey::{HotkeyError, ParsedHotkey, normalize_hotkey, parse_hotkey, to_win32_hotkey};
+pub use bond::{BondOutcome, FriendshipBond};
+pub use brain::{Brain, BrainEvent, BrainState, Impulse};
+pub use companion::{CompanionEvent, CompanionManager, FocusPhase};
+pub use content::{ContentDb, Graded, PresentedQuestion, Verdict};
+pub use hotkey::{
+    HotkeyError, ParsedHotkey, normalize_hotkey, parse_hotkey, to_win32_hotkey, validate_hotkey,
+};
