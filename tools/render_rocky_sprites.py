@@ -41,10 +41,11 @@ import struct
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
-DEFAULT_STL_DIR = (
-    "/home/anujp/.config/orca/agy-sessions/479678c1faa1b8156b90601419141a5f/brain/"
-    "8237bdc4-999a-47fa-84ef-00ce99d6294c/scratch/rocky_3d/rocky-statue-figure-files/"
-    "Action_figure_Unsupported_STLS"
+DEFAULT_STL_DIR = os.environ.get(
+    "ROCKY_STL_DIR",
+    os.path.expanduser(
+        "~/.cache/rocky-pet/rocky-statue-figure-files/Action_figure_Unsupported_STLS"
+    ),
 )
 DEFAULT_OUT_DIR = os.path.join(REPO, "src", "rocky_pet", "assets")
 DEFAULT_PREVIEW = os.path.join(REPO, "assets_raw", "rocky_3d_sheets_preview.png")
