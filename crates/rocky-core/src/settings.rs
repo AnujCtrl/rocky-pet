@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::geom::MAX_SPRITE_SCALE;
+use crate::mind::hotkey::validate_hotkey;
 
 /// Every user-tunable knob. Missing or invalid fields fall back to [`Settings::default`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,14 +69,14 @@ impl Settings {
     pub const HYDRATION_INTERVAL_MIN: (u32, u32) = (10, 240);
 
     /// Bring every field into its valid range (NaN volume becomes the default).
+    ///
+    /// The hotkey is rewritten in its canonical spelling ("shift+ctrl+r" ->
+    /// "Ctrl+Shift+R"); one that cannot be a global hotkey (empty, malformed, or a bare
+    /// typing key such as "R" or "Shift+Space", see `mind::hotkey::validate_hotkey`)
+    /// falls back to [`Settings::DEFAULT_HOTKEY`].
     pub fn clamp(&mut self) {
         let d = Self::default();
-        let hotkey = self.hotkey.trim();
-        self.hotkey = if hotkey.is_empty() {
-            d.hotkey
-        } else {
-            hotkey.to_owned()
-        };
+        self.hotkey = validate_hotkey(&self.hotkey).unwrap_or(d.hotkey);
         self.volume = if self.volume.is_nan() {
             d.volume
         } else {

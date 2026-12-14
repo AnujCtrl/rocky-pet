@@ -120,7 +120,25 @@
         "Tired",
         "Stressed"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Happy human! Rocky happy too! Good good good!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Okay is good start! Rocky here if okay turn into not okay.",
+          "emotion": "curious"
+        },
+        {
+          "text": "Oh no! Tired human need rest! Rocky watch you sleep! Take tiny break, okay?",
+          "emotion": "sad"
+        },
+        {
+          "text": "Stress is heavy. Breathe slow with Rocky. In... out... One problem at a time. We solve!",
+          "emotion": "curious"
+        }
+      ]
     },
     {
       "text": "You eat good food today?",
@@ -131,7 +149,25 @@
         "Just snacks",
         "No appetite"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Good good good! Fuel for human brain! Amaze!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Human need fuel! Go eat something warm, okay? Rocky wait right here.",
+          "emotion": "curious"
+        },
+        {
+          "text": "Snacks are tiny food. Tiny food still food! Maybe add real food later?",
+          "emotion": "happy"
+        },
+        {
+          "text": "Not hungry? Is okay. Maybe small soup or tea. Rocky worry little bit. You take care.",
+          "emotion": "sad"
+        }
+      ]
     },
     {
       "text": "You drink water? Water important!",
@@ -142,7 +178,25 @@
         "Not enough",
         "Drinking now!"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Hydrated human! Best human! Good good good!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Some is good! More is better! Little sip now?",
+          "emotion": "happy"
+        },
+        {
+          "text": "Not enough? Human is mostly water! Go refill, please. Rocky wait. Rocky patient.",
+          "emotion": "sad"
+        },
+        {
+          "text": "Glug glug! Rocky proud! Amaze!",
+          "emotion": "excited"
+        }
+      ]
     },
     {
       "text": "You take break today? Rest important!",
@@ -153,7 +207,25 @@
         "Too busy",
         "What is break?"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Rested human make best science! Good good good!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Little rest is still rest! Maybe one more tiny break later?",
+          "emotion": "happy"
+        },
+        {
+          "text": "Too busy is too much! Five minute break, please. Rocky guard the work!",
+          "emotion": "sad"
+        },
+        {
+          "text": "Break is when human stop and breathe. Rocky teach you! Try now, okay?",
+          "emotion": "curious"
+        }
+      ]
     },
     {
       "text": "What you work on today?",
@@ -164,7 +236,25 @@
         "Studying",
         "Relaxing"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Fun stuff! Best stuff! Rocky want hear everything!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Work work! You are good engineer. Rocky help by being quiet. Mostly.",
+          "emotion": "happy"
+        },
+        {
+          "text": "Learning! Brain get bigger! Rocky love science student!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Relax is important! Rocky relax too. Very flat. Very still.",
+          "emotion": "happy"
+        }
+      ]
     },
     {
       "text": "You smile today? Smiling is good!",
@@ -175,7 +265,25 @@
         "Not yet",
         "Smiling now!"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Big smile! Rocky cannot see, but Rocky hear happy! Good good good!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Little smile is beginning of big smile. Rocky tell joke later!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Not yet is okay. Hard days happen. Rocky here. Fist my bump?",
+          "emotion": "sad"
+        },
+        {
+          "text": "Rocky make human smile! Mission success! Amaze!",
+          "emotion": "excited"
+        }
+      ]
     },
     {
       "text": "You talk to friend today?",
@@ -186,7 +294,25 @@
         "I talk to you, Rocky!",
         "Later"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Friends are best! Rocky know. Rocky have best friend. You!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Maybe send small message to friend today? Friends like hear from you.",
+          "emotion": "curious"
+        },
+        {
+          "text": "Yes! Rocky count! Rocky is excellent friend! Good good good!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Later is good plan. Rocky remind you! Maybe.",
+          "emotion": "happy"
+        }
+      ]
     },
     {
       "text": "You sleep good last night?",
@@ -197,7 +323,25 @@
         "Bad sleep",
         "What is sleep?"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Great sleep, great brain! Amaze!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Okay sleep is okay. Tonight maybe sleep earlier? Rocky go to bed with you.",
+          "emotion": "curious"
+        },
+        {
+          "text": "Oh no! Bad sleep is hard. Be gentle with yourself today. Tiny nap if you can, okay?",
+          "emotion": "sad"
+        },
+        {
+          "text": "Human need sleep! Very important! Rocky watch you sleep. Rocky expert at watching.",
+          "emotion": "curious"
+        }
+      ]
     },
     {
       "text": "You do something fun today?",
@@ -208,7 +352,25 @@
         "Not yet",
         "This is fun!"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Amaze! Fun is fuel for human heart!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Little fun still fun! Add more fun. Is science.",
+          "emotion": "happy"
+        },
+        {
+          "text": "Day not over! Do one small fun thing. Rocky insist!",
+          "emotion": "curious"
+        },
+        {
+          "text": "Rocky is fun! Rocky knew it! Good good good!",
+          "emotion": "excited"
+        }
+      ]
     },
     {
       "text": "If you visit Erid, what you bring?",
@@ -219,7 +381,25 @@
         "Books",
         "My pet"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Snacks! Rocky cannot eat but Rocky can admire!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Music! Eridians love music! You are instant famous!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Books! Teach Eridians human science! Amaze!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Pet on Erid?! Very hot. Very heavy. Bring tiny spacesuit!",
+          "emotion": "curious"
+        }
+      ]
     },
     {
       "text": "What your favorite star?",
@@ -230,7 +410,25 @@
         "Sirius",
         "All stars good!"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Your own star! Good choice. Loyal star!",
+          "emotion": "happy"
+        },
+        {
+          "text": "North star! Good for navigate! Smart human!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Very bright! Very sparkly! Good taste!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Except stars with Astrophage. Those are sick. Rest are good!",
+          "emotion": "curious"
+        }
+      ]
     },
     {
       "text": "If Rocky visit Earth, what try first?",
@@ -241,7 +439,25 @@
         "Movies",
         "Roller coaster"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Pizza! Round food! Rocky curious about cheese physics!",
+          "emotion": "curious"
+        },
+        {
+          "text": "Big water?! Rocky sink like rock. Because Rocky is... yes.",
+          "emotion": "curious"
+        },
+        {
+          "text": "Moving pictures! Rocky listen to it. Rocky not see. Still fun!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Fast and high?! Rocky love! Like zipline but more scream!",
+          "emotion": "excited"
+        }
+      ]
     },
     {
       "text": "What superpower you want?",
@@ -252,7 +468,25 @@
         "Telepathy",
         "Super strength"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Flying! No need spaceship! Very efficient!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Time travel! Careful! Do not step on dinosaur!",
+          "emotion": "curious"
+        },
+        {
+          "text": "Read minds? Rocky mind say: you are amaze!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Strong like Eridian! Fist my bump!",
+          "emotion": "excited"
+        }
+      ]
     },
     {
       "text": "Best Earth animal? Rocky curious!",
@@ -263,7 +497,25 @@
         "Octopus",
         "Penguin"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Dog! Loyal friend! Like Rocky but more fur!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Cat! Small fluffy boss! Rocky respect.",
+          "emotion": "curious"
+        },
+        {
+          "text": "Many legs! Octopus is Rocky cousin! Amaze!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Penguin wear tiny suit! Very fashion!",
+          "emotion": "happy"
+        }
+      ]
     },
     {
       "text": "What music you like?",
@@ -274,7 +526,25 @@
         "Classical",
         "Everything!"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Ha! Rock! Rocky understand joke! Good good good!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Pop! Bouncy chords! Rocky dance with five legs!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Classical! Many instruments, like Eridian choir!",
+          "emotion": "happy"
+        },
+        {
+          "text": "All music good music! You have good ears!",
+          "emotion": "excited"
+        }
+      ]
     },
     {
       "text": "If you have spaceship, where you go?",
@@ -285,7 +555,25 @@
         "Erid!",
         "Everywhere!"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Moon! Close and safe. Good first trip!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Red planet! Bring many potatoes!",
+          "emotion": "curious"
+        },
+        {
+          "text": "Erid! Rocky show you everything! Very hot, very loud, very home!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Everywhere! Big plan! Rocky build ship for you!",
+          "emotion": "excited"
+        }
+      ]
     },
     {
       "text": "What Earth food Rocky should try?",
@@ -296,7 +584,323 @@
         "Tacos",
         "All of them!"
       ],
-      "correct_index": null
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Cold food?! Rocky body is hot. Ice cream melt instantly. Tragic.",
+          "emotion": "curious"
+        },
+        {
+          "text": "Fish rolls! Rocky curious how human make tiny food art!",
+          "emotion": "curious"
+        },
+        {
+          "text": "Folded food! Engineering! Rocky approve!",
+          "emotion": "happy"
+        },
+        {
+          "text": "All! Rocky need very big plate! Amaze!",
+          "emotion": "excited"
+        }
+      ]
+    },
+    {
+      "text": "What name Grace give Rocky ship?",
+      "category": "trivia",
+      "choices": [
+        "Blip-A",
+        "Hail Mary",
+        "Erid One",
+        "Tau Runner"
+      ],
+      "correct_index": 0
+    },
+    {
+      "text": "What tiny life eat Astrophage?",
+      "category": "trivia",
+      "choices": [
+        "Taumoeba",
+        "Bacteria",
+        "Tardigrade",
+        "Yeast"
+      ],
+      "correct_index": 0
+    },
+    {
+      "text": "Where Taumoeba come from?",
+      "category": "trivia",
+      "choices": [
+        "Planet Adrian",
+        "Erid",
+        "Earth ocean",
+        "The Moon"
+      ],
+      "correct_index": 0
+    },
+    {
+      "text": "How Rocky sense world around him?",
+      "category": "trivia",
+      "choices": [
+        "Sound echoes",
+        "Big eyes",
+        "Smell",
+        "Magnetism"
+      ],
+      "correct_index": 0
+    },
+    {
+      "text": "What Astrophage do to Sun?",
+      "category": "trivia",
+      "choices": [
+        "Make it dimmer",
+        "Make it explode",
+        "Turn it blue",
+        "Make it spin"
+      ],
+      "correct_index": 0
+    },
+    {
+      "text": "What name for glowing Astrophage trail?",
+      "category": "trivia",
+      "choices": [
+        "Petrova line",
+        "Grace line",
+        "Tau line",
+        "Erid line"
+      ],
+      "correct_index": 0
+    },
+    {
+      "text": "You stretch today? Human spine need wiggle!",
+      "category": "personal",
+      "choices": [
+        "Yes, stretchy!",
+        "A little",
+        "Not yet",
+        "Stretching now!"
+      ],
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Stretchy human! Rocky stretch all five legs too! Good good!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Little stretch is good. Big stretch is better! Reach for stars!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Human sit long time? Stand up! Wiggle! Rocky watch and approve.",
+          "emotion": "curious"
+        },
+        {
+          "text": "Stretch stretch stretch! Amaze! Rocky proud!",
+          "emotion": "excited"
+        }
+      ]
+    },
+    {
+      "text": "How busy is human brain right now?",
+      "category": "personal",
+      "choices": [
+        "Calm",
+        "Busy busy",
+        "Overloaded",
+        "Empty, nice"
+      ],
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Calm brain is happy brain. Good good good!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Busy busy! Rocky be quiet friend. Tap Rocky if need cheer!",
+          "emotion": "curious"
+        },
+        {
+          "text": "Too much at once! Write list, pick one thing. Small step still step. Rocky believe in you!",
+          "emotion": "sad"
+        },
+        {
+          "text": "Empty brain, peaceful brain. Rocky also think about nothing. Very relaxing.",
+          "emotion": "happy"
+        }
+      ]
+    },
+    {
+      "text": "You go outside today? Sun is free starlight!",
+      "category": "personal",
+      "choices": [
+        "Yes, sunny!",
+        "Not yet",
+        "Too cold",
+        "Window counts?"
+      ],
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Sunlight! Free starlight from your star! Amaze!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Little walk outside maybe? Fresh air good for human. Rocky wait here.",
+          "emotion": "curious"
+        },
+        {
+          "text": "Cold is terrible! Rocky agree completely. Stay warm, friend!",
+          "emotion": "sad"
+        },
+        {
+          "text": "Window counts little bit! Open it maybe? Fresh air!",
+          "emotion": "happy"
+        }
+      ]
+    },
+    {
+      "text": "Anything bother you today, friend?",
+      "category": "personal",
+      "choices": [
+        "All good!",
+        "Little thing",
+        "Big thing",
+        "Rather not say"
+      ],
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "All good! Good good good! Rocky happy for you!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Little thing still bother. Is okay to feel. It get smaller, Rocky promise.",
+          "emotion": "curious"
+        },
+        {
+          "text": "Big thing is heavy. You not carry alone. Talk to friend, take care. Rocky here too.",
+          "emotion": "sad"
+        },
+        {
+          "text": "Okay! No need say. Rocky just sit with you. Quiet friend.",
+          "emotion": "happy"
+        }
+      ]
+    },
+    {
+      "text": "What Rocky should build next?",
+      "category": "fun",
+      "choices": [
+        "Rocket",
+        "Robot friend",
+        "Snack machine",
+        "Bigger Rocky"
+      ],
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Rocket! Xenonite rocket! Whoosh! Rocky start now!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Robot friend for human! Good idea! Two friends better than one!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Snack machine! Human always need snack. Very practical!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Bigger Rocky?! More Rocky to love! Ha ha!",
+          "emotion": "excited"
+        }
+      ]
+    },
+    {
+      "text": "Best way to say hello?",
+      "category": "fun",
+      "choices": [
+        "Jazz hands",
+        "Fist bump",
+        "Wave",
+        "Sing a chord"
+      ],
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Jazz hands! Rocky have five jazz hands! Best hello!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Fist my bump! Rocky favorite!",
+          "emotion": "excited"
+        },
+        {
+          "text": "Wave! Rocky wave all arms. Very windy hello.",
+          "emotion": "happy"
+        },
+        {
+          "text": "Sing chord! Eridian hello! You speak Rocky language!",
+          "emotion": "excited"
+        }
+      ]
+    },
+    {
+      "text": "What instrument sound like Rocky voice?",
+      "category": "fun",
+      "choices": [
+        "Flute",
+        "Guitar",
+        "Piano",
+        "Whale song"
+      ],
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Flute! Tootle toot! Close! Very close!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Strum strum! Rocky like guitar chords!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Many keys, many notes! Like Rocky words!",
+          "emotion": "curious"
+        },
+        {
+          "text": "Whale sing in ocean? Rocky want meet whale!",
+          "emotion": "excited"
+        }
+      ]
+    },
+    {
+      "text": "Pick snack for long space trip!",
+      "category": "fun",
+      "choices": [
+        "Chips",
+        "Fruit",
+        "Chocolate",
+        "Space burrito"
+      ],
+      "correct_index": null,
+      "choice_reactions": [
+        {
+          "text": "Crunchy! Careful, crumbs float in zero-G!",
+          "emotion": "curious"
+        },
+        {
+          "text": "Fruit! Vitamins! Smart space snack!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Chocolate! Human mood fuel! Good choice!",
+          "emotion": "happy"
+        },
+        {
+          "text": "Space burrito! Wrapped food, no crumbs! Engineering genius!",
+          "emotion": "excited"
+        }
+      ]
     }
   ],
   "quotes": [
@@ -387,6 +991,74 @@
     {
       "text": "Rocky think you are amaze. This is scientific fact!",
       "emotion": "happy"
+    },
+    {
+      "text": "Fist my bump! You do good work today!",
+      "emotion": "excited"
+    },
+    {
+      "text": "Rocky is engineer. You are scientist. Together, unstoppable!",
+      "emotion": "excited"
+    },
+    {
+      "text": "Slow progress still progress. Rocky build ship one bolt at a time!",
+      "emotion": "curious"
+    },
+    {
+      "text": "You sound tired? Rocky not see, but Rocky hear tired. Drink water!",
+      "emotion": "curious"
+    },
+    {
+      "text": "Question? Rocky have many question. Question is how learn!",
+      "emotion": "curious"
+    },
+    {
+      "text": "Rocky count to one thousand in base six. You want hear? Is long.",
+      "emotion": "happy"
+    },
+    {
+      "text": "Every good engineer take break. Even Eridian engineer!",
+      "emotion": "happy"
+    },
+    {
+      "text": "Humans are very leaky. Drink more water, leaky friend!",
+      "emotion": "curious"
+    },
+    {
+      "text": "Rocky miss Erid sometimes. But Rocky have you. Is enough.",
+      "emotion": "sad"
+    },
+    {
+      "text": "Rocky not understand 'Monday'. But Rocky support you through it!",
+      "emotion": "happy"
+    },
+    {
+      "text": "Bug in code? Rocky also find bug once. Bug was Astrophage. We fix!",
+      "emotion": "curious"
+    },
+    {
+      "text": "Big task is many small task wearing coat. Do first small task!",
+      "emotion": "curious"
+    },
+    {
+      "text": "Amaze! You still here working! Rocky impressed!",
+      "emotion": "excited"
+    },
+    {
+      "text": "When Rocky stuck, Rocky ask friend. You can ask friend too!",
+      "emotion": "happy"
+    },
+    {
+      "text": "Your brain is very good. Treat it nice. Sleep, water, snacks!",
+      "emotion": "happy"
+    },
+    {
+      "text": "Rocky not know what 'deadline' is. But Rocky know you will beat it!",
+      "emotion": "excited"
+    },
+    {
+      "text": "Tomorrow Rocky still here. Rocky always here. Good good good!",
+      "emotion": "happy"
     }
   ],
   "gifts": [
@@ -395,70 +1067,120 @@
       "name": "Astrophage",
       "description": "Glowing fuel organism",
       "reaction_text": "Astrophage! Good good good! Best fuel! So shiny!",
-      "reaction_emotion": "excited"
+      "reaction_emotion": "excited",
+      "is_favorite": true
     },
     {
       "id": "xenonite",
       "name": "Xenonite",
       "description": "Rocky's building material",
       "reaction_text": "Xenonite! Remind Rocky of home! Thank thank thank!",
-      "reaction_emotion": "happy"
+      "reaction_emotion": "happy",
+      "is_favorite": true
     },
     {
       "id": "hail_mary",
       "name": "Hail Mary",
       "description": "Miniature spaceship model",
       "reaction_text": "Little Hail Mary! So cute! Rocky love!",
-      "reaction_emotion": "excited"
+      "reaction_emotion": "excited",
+      "is_favorite": false
     },
     {
       "id": "star_chart",
       "name": "Star Chart",
       "description": "Map of nearby stars",
       "reaction_text": "Stars! Rocky see Tau Ceti! And Erid star! Beautiful!",
-      "reaction_emotion": "happy"
+      "reaction_emotion": "happy",
+      "is_favorite": false
     },
     {
       "id": "music_note",
       "name": "Music Note",
       "description": "A crystallized musical tone",
       "reaction_text": "Music! Rocky favorite thing! *happy chords*",
-      "reaction_emotion": "excited"
+      "reaction_emotion": "excited",
+      "is_favorite": false
     },
     {
       "id": "rocky_tool",
       "name": "Rocky Tool",
       "description": "A precision engineering tool",
       "reaction_text": "Tool! Rocky can fix anything with tool! Thank!",
-      "reaction_emotion": "happy"
+      "reaction_emotion": "happy",
+      "is_favorite": false
     },
     {
       "id": "spacesuit",
       "name": "Spacesuit",
       "description": "Tiny EVA suit",
       "reaction_text": "Spacesuit! Rocky no need, but is very fashion!",
-      "reaction_emotion": "happy"
+      "reaction_emotion": "happy",
+      "is_favorite": false
     },
     {
       "id": "eridian_symbol",
       "name": "Eridian Symbol",
       "description": "Ancient Eridian glyph",
       "reaction_text": "Symbol from home! Rocky... Rocky miss Erid. But happy here!",
-      "reaction_emotion": "curious"
+      "reaction_emotion": "curious",
+      "is_favorite": false
     },
     {
       "id": "earth_food",
       "name": "Earth Food",
       "description": "A mysterious Earth delicacy",
       "reaction_text": "What is this?! Rocky cannot eat but Rocky appreciate thought!",
-      "reaction_emotion": "curious"
+      "reaction_emotion": "curious",
+      "is_favorite": false
     },
     {
       "id": "friendship_badge",
       "name": "Friendship Badge",
       "description": "A token of friendship",
       "reaction_text": "FRIEND BADGE! This is... this is best gift! Rocky keep forever!",
-      "reaction_emotion": "excited"
+      "reaction_emotion": "excited",
+      "is_favorite": true
+    },
+    {
+      "id": "tape_measure",
+      "name": "Tape Measure",
+      "description": "Retractable steel ruler, in metric!",
+      "reaction_text": "Tape measure! Rocky measure EVERYTHING! You are exactly one best human long!",
+      "reaction_emotion": "excited",
+      "is_favorite": true
+    },
+    {
+      "id": "coffee_mug",
+      "name": "Coffee Mug",
+      "description": "Hot bean water that humans drink to keep working",
+      "reaction_text": "Hot brown liquid? You drink this ON PURPOSE? Humans are strange. Rocky keep as tiny heater!",
+      "reaction_emotion": "curious",
+      "is_favorite": false
+    },
+    {
+      "id": "rubber_duck",
+      "name": "Rubber Duck",
+      "description": "Squeaky debugging assistant",
+      "reaction_text": "Small yellow... friend? It not talk. Rocky explain physics to it anyway. Good listener!",
+      "reaction_emotion": "curious",
+      "is_favorite": false
+    },
+    {
+      "id": "lone_sock",
+      "name": "Lone Sock",
+      "description": "Its partner was lost to the dryer",
+      "reaction_text": "One foot sock? Rocky have five feet! Need four more! ...Rocky wear as hat.",
+      "reaction_emotion": "happy",
+      "is_favorite": false
+    },
+    {
+      "id": "bubble_wrap",
+      "name": "Bubble Wrap",
+      "description": "Hundreds of tiny satisfying pops",
+      "reaction_text": "Pop pop pop! Every pop tiny explosion! Rocky cannot stop! Amaze!",
+      "reaction_emotion": "excited",
+      "is_favorite": false
     }
   ]
 }
