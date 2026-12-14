@@ -1,0 +1,35 @@
+// RockyPet.exe resources. Owned by W4. No #include: numeric constants only, so llvm-rc,
+// windres and rc.exe all compile it without the Windows SDK headers.
+
+// Icon id 1: the exe icon in Explorer, also loaded for the tray and the windows.
+1 ICON "../../assets/rocky.ico"
+
+// RT_MANIFEST (24), id 1 (CREATEPROCESS_MANIFEST_RESOURCE_ID).
+1 24 "rocky.manifest"
+
+1 VERSIONINFO
+ FILEVERSION 0,1,0,0
+ PRODUCTVERSION 0,1,0,0
+ FILEFLAGSMASK 0x3F
+ FILEFLAGS 0x0
+ FILEOS 0x40004
+ FILETYPE 0x1
+ FILESUBTYPE 0x0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "Rocky desktop pet"
+      VALUE "ProductName", "RockyPet"
+      VALUE "FileVersion", "0.1.0"
+      VALUE "ProductVersion", "0.1.0"
+      VALUE "InternalName", "RockyPet"
+      VALUE "OriginalFilename", "RockyPet.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END

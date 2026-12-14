@@ -6,3 +6,4 @@ build/
 __pycache__/
 *.pyc
 assets_raw/rocky_3d/
+/target/

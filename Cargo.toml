@@ -1,0 +1,28 @@
+# RockyPet: native Windows desktop pet (Rust port of src/rocky_pet).
+#
+# FROZEN in Phase 0. Workers W1-W4 must not edit this file, either crate
+# manifest or Cargo.lock: adding a dependency needs coordinator approval.
+#
+#   crates/rocky-core  platform-free logic + rendering + audio mixing (tested on Linux)
+#   crates/rocky-pet   the Win32 shell that builds RockyPet.exe
+
+[workspace]
+members = ["crates/*"]
+resolver = "3"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+description = "Rocky from Project Hail Mary as a tiny native Windows desktop pet"
+publish = false
+
+[profile.release]
+opt-level = "z"     # measured smallest (spike: 1.66 MB vs 1.75 MB at opt 3)
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Keep test builds of the pixel/audio code fast enough to run golden tests in debug.
+[profile.dev.package."*"]
+opt-level = 2
