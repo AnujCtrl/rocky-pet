@@ -8,6 +8,7 @@ from rocky_pet.audio import AudioEngine
 from rocky_pet.bubble_widget import BubbleWidget
 from rocky_pet.content import ContentManager, Question
 from rocky_pet.engine import PetEngine, State
+from rocky_pet.hotkey import GlobalHotkeyManager
 from rocky_pet.panel_widget import PanelWidget
 from rocky_pet.rocky_widget import RockyWidget
 from rocky_pet.settings import SettingsManager
@@ -47,6 +48,7 @@ class RockyApp:
         self.bubble = BubbleWidget()
         self.panel = PanelWidget()
         self.tray = TrayManager()
+        self.hotkey = GlobalHotkeyManager()
 
         self._current_direction = Direction.SE
         self._current_question: Question | None = None
@@ -71,9 +73,11 @@ class RockyApp:
         self.tray.toggle_requested.connect(self._toggle_visibility)
         self.tray.quit_requested.connect(self._quit)
         self.tray.settings_requested.connect(self._show_settings)
+        self.hotkey.triggered.connect(self._toggle_visibility)
 
     def start(self):
         self.tray.show()
+        self._apply_hotkey(self.settings.hotkey, notify=self.hotkey.backend_name is not None)
         self.rocky.show()
         if self.settings.first_run:
             self._start_intro()
@@ -289,11 +293,18 @@ class RockyApp:
     def _update_hotkey(self, hotkey: str):
         self.settings.hotkey = hotkey
         self.settings.save()
+        self._apply_hotkey(hotkey)
+
+    def _apply_hotkey(self, hotkey: str, notify: bool = True):
+        if not self.hotkey.register(hotkey) and notify:
+            self.tray.showMessage("Rocky", f"Hotkey not active: {self.hotkey.last_error}")
+        self.tray.set_hotkey_hint(self.hotkey.current_hotkey)
 
     def _update_volume(self, volume: float):
         self.settings.volume = volume
         self.settings.save()
 
     def _quit(self):
+        self.hotkey.unregister()
         self.audio.cleanup()
         QApplication.quit()
