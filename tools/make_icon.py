@@ -1,20 +1,20 @@
 """Make ``assets/rocky.ico`` and ``assets/rocky_icon.png`` from Rocky's idle sheet.
 
 The icon is the first front-facing (SE) idle frame, ``row=1, col=0`` of
-``assets/sprites/idle.png``, tight-cropped to its opaque pixels and centred on a
-square transparent canvas with ~6 % padding on every side.
+``assets/sprites/idle.png`` without its ground shadow, tight-cropped to its opaque
+pixels and centred on a square transparent canvas with ~6 % padding on every side.
 
 Each icon size is rendered separately so the pixel art stays crisp:
 
 * sizes that fit the art at least 2x (256) are nearest-neighbour upscaled by
   the largest whole factor and centred: every source pixel is an exact block;
-* sizes down to half the art (48, 64, 128) are nearest-neighbour resized:
+* sizes down to half the art (64, 128) are nearest-neighbour resized:
   hard pixel edges, and flat colours that compress to a few KB;
-* tiny sizes (16, 24, 32) are area-averaged (box filter, premultiplied alpha)
+* tiny sizes (16, 24, 32, 48) are area-averaged (box filter, premultiplied alpha)
   from an 8x nearest-neighbour master, so the silhouette survives instead of
   whole rows and columns being dropped.
 
-Every ICO entry is stored PNG-compressed (Vista+ format), ~13 KB in total;
+Every ICO entry is stored PNG-compressed (Vista+ format), ~11 KB in total;
 the BMP entries that ImageMagick writes by default cost ~285 KB.
 
 Needs Pillow. Run from the repo root:
@@ -50,7 +50,10 @@ def source_art(sheet: Path) -> Image.Image:
     if im.width < (COL + 1) * TILE or im.height < (ROW + 1) * TILE:
         raise SystemExit(f"{sheet} is {im.size}; expected at least {(COL + 1) * TILE}x{(ROW + 1) * TILE}")
     tile = im.crop((COL * TILE, ROW * TILE, (COL + 1) * TILE, (ROW + 1) * TILE))
-    bbox = tile.getchannel("A").getbbox()
+    # the art is hard-edged: everything translucent is the contact shadow
+    solid = tile.getchannel("A").point(lambda a: 255 if a == 255 else 0)
+    tile = Image.composite(tile, Image.new("RGBA", tile.size), solid)
+    bbox = solid.getbbox()
     if bbox is None:
         raise SystemExit(f"frame row={ROW} col={COL} of {sheet} is blank")
     art = tile.crop(bbox)
