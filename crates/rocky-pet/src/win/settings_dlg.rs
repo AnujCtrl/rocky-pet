@@ -64,6 +64,7 @@ const ID_FREE_ROAM: i32 = 105;
 const ID_FULLSCREEN: i32 = 106;
 const ID_FOOTSTEPS: i32 = 107;
 const ID_HYDRATION: i32 = 108;
+const ID_AUTO_UPDATE: i32 = 109;
 const ID_INTERACTION: i32 = 110;
 const ID_SLEEP: i32 = 111;
 const ID_FOCUS: i32 = 112;
@@ -320,6 +321,11 @@ impl SettingsDlg {
             ID_FULLSCREEN,
             "Hide while a fullscreen app or game is in front",
         );
+        y = self.check(
+            y,
+            ID_AUTO_UPDATE,
+            "Keep Rocky up to date (checks GitHub daily)",
+        );
         y = self.number(y, ID_SCALE, "Pixel size (0 = match the display):", (0, 8));
 
         y = self.section(y + 6, "Sound");
@@ -533,6 +539,7 @@ impl SettingsDlg {
         self.set_check(ID_STARTUP, s.launch_on_startup);
         self.set_check(ID_FREE_ROAM, s.free_roam);
         self.set_check(ID_FULLSCREEN, s.fullscreen_auto_hide);
+        self.set_check(ID_AUTO_UPDATE, s.auto_update);
         self.set_check(ID_FOOTSTEPS, s.footstep_sounds);
         self.set_check(ID_HYDRATION, s.hydration_enabled);
         self.set_number(ID_INTERACTION, s.interaction_interval_s);
@@ -564,6 +571,7 @@ impl SettingsDlg {
         s.launch_on_startup = self.checked(ID_STARTUP);
         s.free_roam = self.checked(ID_FREE_ROAM);
         s.fullscreen_auto_hide = self.checked(ID_FULLSCREEN);
+        s.auto_update = self.checked(ID_AUTO_UPDATE);
         s.footstep_sounds = self.checked(ID_FOOTSTEPS);
         s.hydration_enabled = self.checked(ID_HYDRATION);
         let num = |id: i32, old: u32| self.number_value(id).unwrap_or(old);

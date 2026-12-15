@@ -1,5 +1,6 @@
 //! Embeds the icon, the application manifest (PerMonitorV2 DPI awareness, comctl32 v6) and
-//! VERSIONINFO into RockyPet.exe. **Owned by W4.**
+//! VERSIONINFO into RockyPet.exe, and tells it which release it is (see `src/release.rs`).
+//! **Owned by W4.**
 //!
 //! `rocky.rc` must not `#include <winres.h>`, so it compiles with `llvm-rc` (msvc target),
 //! `llvm-windres` / `x86_64-w64-mingw32-windres` (gnu target) and `rc.exe` alike.
@@ -9,6 +10,7 @@ fn main() {
     println!("cargo:rerun-if-changed=rocky.rc");
     println!("cargo:rerun-if-changed=rocky.manifest");
     println!("cargo:rerun-if-changed=../../assets/rocky.ico");
+    release_identity();
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -39,6 +41,51 @@ fn main() {
         Err(err) if !cfg!(windows) => println!("cargo:warning={err}"),
         Err(err) => panic!("{err}"),
     }
+}
+
+/// `ROCKYPET_RELEASE_TAG` -> the compile-time `ROCKYPET_VERSION`; without a tag it is
+/// `<crate version>+dev`. A tag that does not belong to this source tree stops the build:
+/// an exe with the wrong identity would update itself to the wrong thing, or never.
+fn release_identity() {
+    let set = |name: &str| {
+        println!("cargo:rerun-if-env-changed={name}");
+        std::env::var(name).ok().filter(|v| !v.is_empty())
+    };
+    let krate = std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
+    let version = match set("ROCKYPET_RELEASE_TAG") {
+        None => format!("{krate}+dev"),
+        Some(tag) => {
+            let version = tag.strip_prefix('v').unwrap_or_default();
+            let pre = version.strip_prefix(&krate);
+            assert!(
+                pre.is_some_and(|p| p.is_empty() || p.strip_prefix('-').is_some_and(is_prerelease)),
+                "ROCKYPET_RELEASE_TAG is {tag:?}, but this is crate version {krate}: expected \
+                 v{krate} or v{krate}-<prerelease>"
+            );
+            version.to_owned()
+        }
+    };
+    println!("cargo:rustc-env=ROCKYPET_VERSION={version}");
+
+    // Only for crates/rocky-pet/tests/update-e2e: take updates from this port of 127.0.0.1.
+    if let Some(port) = set("ROCKYPET_UPDATE_TEST_PORT") {
+        let port: u16 = port
+            .parse()
+            .expect("ROCKYPET_UPDATE_TEST_PORT is a port number");
+        println!("cargo:rustc-env=ROCKYPET_TEST_PORT={port}");
+        println!("cargo:warning=test build: updates come from 127.0.0.1:{port}, not GitHub");
+    }
+}
+
+/// `rc.1`: dot-separated, not empty, letters, digits and hyphens, numbers without leading
+/// zeros (what `rocky_core::update::Version` accepts).
+fn is_prerelease(pre: &str) -> bool {
+    pre.split('.').all(|part| {
+        let numeric = part.bytes().all(|b| b.is_ascii_digit());
+        !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !(numeric && part.len() > 1 && part.starts_with('0'))
+    })
 }
 
 /// Point `<KIND>_<target>` at `tool` for this build script, unless the user already chose

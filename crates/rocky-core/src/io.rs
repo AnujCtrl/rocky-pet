@@ -29,6 +29,7 @@ use crate::anim::{AnimKey, Sound};
 use crate::geom::{IRect, IVec2, Monitor, Vec2};
 use crate::mind::activities::ActivityScene;
 use crate::settings::Settings;
+use crate::update::UpdateNews;
 
 /// Everything the shell tells the core.
 #[derive(Clone, Debug, PartialEq)]
@@ -104,6 +105,9 @@ pub enum Input {
     /// [`ActivityScene`]), outside Rocky's own pixels. The activity window is click-through,
     /// so the shell only observes these clicks and never swallows them.
     TaskbarKnock { pos: Vec2 },
+    /// The answer to [`Output::CheckForUpdates`], or the first wake-up on a new version.
+    /// Never sent for a background check, however it ended.
+    UpdateNews(UpdateNews),
 }
 
 /// Menu items shared by the tray menu and Rocky's right-click menu.
@@ -130,10 +134,15 @@ pub enum MenuCmd {
     /// "Do Something Fun!": start a random activity (`mind::activities`) right away.
     /// Appended last, like `OpenShip`.
     RandomActivity,
+    /// "Check for updates": ask GitHub now; Rocky answers in his bubble. Appended last.
+    CheckForUpdates,
+    /// Install the update that is waiting (Rocky restarts), or open its download page when
+    /// he may not write to his own folder. Appended last; in the menu only when there is one.
+    InstallUpdate,
 }
 
 impl MenuCmd {
-    pub const ALL: [MenuCmd; 15] = [
+    pub const ALL: [MenuCmd; 17] = [
         Self::Pet,
         Self::AskQuestion,
         Self::GiveGift,
@@ -149,6 +158,8 @@ impl MenuCmd {
         Self::Quit,
         Self::OpenShip,
         Self::RandomActivity,
+        Self::CheckForUpdates,
+        Self::InstallUpdate,
     ];
 
     /// A stable, non-zero Win32 menu item id (`1 + position in ALL`).
@@ -247,6 +258,11 @@ pub enum Output {
     ShowActivity(ActivityScene),
     /// The stage is empty: hide the activity window.
     HideActivity,
+    /// The human wants to know: look for a new release now, in the background, and answer
+    /// with [`Input::UpdateNews`] however it ends.
+    CheckForUpdates,
+    /// Install the waiting update and restart, or open its download page.
+    InstallUpdate,
 }
 
 /// The question / gift panel (rendered by `gfx::PanelView`).
@@ -542,11 +558,14 @@ mod tests {
 
     #[test]
     fn open_ship_is_menu_command_fourteen() {
-        assert_eq!(MenuCmd::ALL.len(), 15);
+        assert_eq!(MenuCmd::ALL.len(), 17);
         assert_eq!(MenuCmd::OpenShip.id(), 14);
         assert_eq!(MenuCmd::from_id(14), Some(MenuCmd::OpenShip));
         // Appending kept every older id where it was.
         assert_eq!(MenuCmd::Quit.id(), 13);
+        assert_eq!(MenuCmd::RandomActivity.id(), 15);
+        assert_eq!(MenuCmd::CheckForUpdates.id(), 16);
+        assert_eq!(MenuCmd::InstallUpdate.id(), 17);
     }
 
     #[test]

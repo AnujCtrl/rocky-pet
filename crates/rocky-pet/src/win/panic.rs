@@ -37,7 +37,7 @@ pub fn install(crash_log: PathBuf, probe_mode: bool) {
         let backtrace = std::backtrace::Backtrace::capture().to_string();
         let entry = crashlog::entry(
             secs,
-            rocky_core::VERSION,
+            crate::release::VERSION,
             thread.name().unwrap_or("<unnamed>"),
             &location,
             message,

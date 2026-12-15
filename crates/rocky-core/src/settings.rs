@@ -36,6 +36,9 @@ pub struct Settings {
     pub footstep_sounds: bool,
     /// Force Rocky's integer pixel scale instead of deriving it from the monitor DPI.
     pub scale_override: Option<u32>,
+    /// Look for a new release about once a day, download it, and install it at the next
+    /// start. Off: only "Check for updates" in the menu talks to GitHub.
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -55,6 +58,7 @@ impl Default for Settings {
             hydration_interval_min: 60,
             footstep_sounds: false,
             scale_override: None,
+            auto_update: true,
         }
     }
 }
@@ -154,6 +158,9 @@ mod tests {
         );
         assert_eq!(Settings::from_json_lossy("{oops"), Settings::default());
         assert_eq!(Settings::from_json_lossy("null"), Settings::default());
+        // Files from before there were updates.
+        assert!(Settings::from_json_lossy(r#"{"volume": 0.3}"#).auto_update);
+        assert!(!Settings::from_json_lossy(r#"{"auto_update": false}"#).auto_update);
     }
 
     #[test]

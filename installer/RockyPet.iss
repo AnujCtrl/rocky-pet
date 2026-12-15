@@ -10,7 +10,9 @@
 ;
 ; These must agree with crates/rocky-pet/src/win: the single-instance mutex name
 ; (single_instance.rs), the AppUserModelID (single_instance.rs) and the HKCU Run value
-; that the "Launch on Startup" setting writes (autostart.rs).
+; that the "Launch on Startup" setting writes (autostart.rs). The AppId is also in update.rs:
+; Rocky updates himself by replacing {app}\RockyPet.exe, and then writes his new version to
+; this installation's DisplayVersion, so "Installed apps" and winget stay right.
 
 #ifndef AppVersion
   #define AppVersion "0.1.0"
@@ -87,6 +89,15 @@ Name: "startup"; Description: "Start Rocky when I sign in to Windows"; GroupDesc
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "{#AppExe}"; Flags: ignoreversion
+
+; The updater's folder next to the exe (crates/rocky-pet/src/update). An update that waits
+; there must not replace what this Setup installs; and since Setup did not create the folder,
+; it would stay behind on uninstall.
+[InstallDelete]
+Type: filesandordirs; Name: "{app}\{#AppExe}.update"
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\{#AppExe}.update"
 
 [Icons]
 Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppExe}"; AppUserModelID: "{#AppUserModelId}"; Comment: "Rocky, your desktop companion"

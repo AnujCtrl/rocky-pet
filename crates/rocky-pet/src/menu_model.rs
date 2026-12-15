@@ -1,7 +1,10 @@
 //! The one menu shared by the tray icon and Rocky's right-click, plus the tray tooltip.
 //! Platform-neutral data; `win::menu` turns it into an `HMENU`.
 
-use rocky_core::{MenuCmd, Output, VERSION};
+use rocky_core::{MenuCmd, Output};
+
+use crate::release::VERSION;
+use crate::update::agent::Offer;
 
 /// The last `Output::UpdateTray` (plus the settings bits the menu shows as checks).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,8 +79,9 @@ fn item(cmd: MenuCmd, label: impl Into<String>, checked: bool) -> Entry {
     }
 }
 
-/// The menu for `state`; `free_roam` checks "Free roam".
-pub fn entries(state: &TrayState, free_roam: bool) -> Vec<Entry> {
+/// The menu for `state`; `free_roam` checks "Free roam", `update` is the update that waits.
+/// That one is an entry like any other: no bold, no badge, nothing that nags.
+pub fn entries(state: &TrayState, free_roam: bool, update: Option<&Offer>) -> Vec<Entry> {
     let hint = |label: &str| {
         if state.hotkey.is_empty() {
             label.to_owned()
@@ -119,9 +123,16 @@ pub fn entries(state: &TrayState, free_roam: bool) -> Vec<Entry> {
         },
         item(MenuCmd::OpenShip, "Open Blip-A Ship", false),
         item(MenuCmd::OpenSettings, "Settings\u{2026}", false),
-        Entry::Separator,
-        item(MenuCmd::Quit, "Quit", false),
+        item(MenuCmd::CheckForUpdates, "Check for updates", false),
     ]);
+    v.extend(update.map(|offer| {
+        let label = match offer {
+            Offer::Restart(version) => format!("Update to {version} (restarts Rocky)"),
+            Offer::Page(version) => format!("Get Rocky {version} from GitHub\u{2026}"),
+        };
+        item(MenuCmd::InstallUpdate, label, false)
+    }));
+    v.extend([Entry::Separator, item(MenuCmd::Quit, "Quit", false)]);
     v
 }
 
@@ -164,6 +175,8 @@ pub fn truncate_utf16(s: &str, max: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    use rocky_core::update::Version;
+
     use super::*;
 
     fn cmds(entries: &[Entry]) -> Vec<MenuCmd> {
@@ -191,14 +204,38 @@ mod tests {
             .unwrap()
     }
 
+    fn offer() -> Offer {
+        Offer::Restart(Version::parse("0.2.0").unwrap())
+    }
+
+    #[test]
+    fn an_update_is_offered_once_and_quietly() {
+        let state = TrayState::default();
+        let e = entries(&state, false, Some(&offer()));
+        assert_eq!(
+            find(&e, MenuCmd::InstallUpdate),
+            ("Update to 0.2.0 (restarts Rocky)".into(), false, false)
+        );
+        let page = Offer::Page(Version::parse("0.2.0").unwrap());
+        let e = entries(&state, false, Some(&page));
+        let label = find(&e, MenuCmd::InstallUpdate).0;
+        assert_eq!(label, "Get Rocky 0.2.0 from GitHub\u{2026}");
+        assert!(!tooltip(&state).contains("0.2.0"));
+    }
+
     #[test]
     fn every_command_appears_exactly_once() {
-        let e = entries(&TrayState::default(), false);
+        let e = entries(&TrayState::default(), false, Some(&offer()));
         let mut got = cmds(&e);
         got.sort();
         let mut all = MenuCmd::ALL.to_vec();
         all.sort();
         assert_eq!(got, all);
+        let e = entries(&TrayState::default(), false, None);
+        all.retain(|c| *c != MenuCmd::InstallUpdate);
+        let mut got = cmds(&e);
+        got.sort();
+        assert_eq!(got, all, "no update, no entry for it");
         assert!(!matches!(e.first(), Some(Entry::Separator)));
         assert!(!matches!(e.last(), Some(Entry::Separator)));
         assert_eq!(cmds(&e).last(), Some(&MenuCmd::Quit));
@@ -214,7 +251,7 @@ mod tests {
             bond_title: "Best Friends (Lv 4)".into(),
             hotkey: "Ctrl+Alt+R".into(),
         };
-        let e = entries(&state, true);
+        let e = entries(&state, true, None);
         assert_eq!(
             e[0],
             Entry::Header("Rocky \u{2014} Best Friends (Lv 4)".into())
@@ -232,7 +269,7 @@ mod tests {
             hotkey: String::new(),
             ..TrayState::default()
         };
-        let e = entries(&visible, false);
+        let e = entries(&visible, false, None);
         assert_eq!(find(&e, MenuCmd::ToggleHide).0, "Hide Rocky");
         assert!(!find(&e, MenuCmd::ToggleRoamMode).1);
         assert!(

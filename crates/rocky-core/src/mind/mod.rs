@@ -7,6 +7,7 @@ pub mod brain;
 pub mod companion;
 pub mod content;
 pub mod hotkey;
+pub mod updates;
 
 pub use activities::{
     ActivityKind, ActivityPhase, ActivityProp, ActivityScene, CarriedItem, HatchSite, HatchState,

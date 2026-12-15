@@ -1,5 +1,7 @@
 //! Command-line flags of `RockyPet.exe` (platform-neutral, unit-tested on Linux).
 
+use crate::update::flow::{HELPER_FLAG, SKIP_FLAG};
+
 /// What the user asked for on the command line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Opts {
@@ -13,6 +15,10 @@ pub struct Opts {
     pub probe: Option<String>,
     /// `--autostart`: launched by the `HKCU\...\Run` entry at sign-in.
     pub autostart: bool,
+    /// `--skip-update`: start this version, even if an update is waiting.
+    pub skip_update: bool,
+    /// `--finish-update`: the updater's helper process (see `update::flow`), not for humans.
+    pub finish_update: bool,
     /// Anything else (reported, otherwise ignored, so an old Run entry never breaks).
     pub unknown: Vec<String>,
 }
@@ -38,6 +44,8 @@ where
             "--help" | "-h" | "/?" => opts.help = true,
             "--selftest" => opts.selftest = true,
             "--autostart" => opts.autostart = true,
+            SKIP_FLAG => opts.skip_update = true,
+            HELPER_FLAG => opts.finish_update = true,
             "--selftest-probe" => match args.next() {
                 Some(name) => opts.probe = Some(name),
                 None => opts.unknown.push(arg),
@@ -55,16 +63,17 @@ where
 pub const USAGE: &str = "\
 RockyPet - Rocky from Project Hail Mary as a tiny native Windows desktop pet.
 
-Usage: RockyPet.exe [--autostart] [--selftest] [--version] [--help]
+Usage: RockyPet.exe [--autostart] [--skip-update] [--selftest] [--version] [--help]
 
   --autostart   Started by the \"Launch on startup\" entry at sign-in.
+  --skip-update Start this version, even if an update is waiting to be installed.
   --selftest    Probe windows, rendering, audio, tray, hotkey and the core,
                 print a report and exit (0 = healthy).
   --version     Print the version.
   --help        Print this help.
 
 Settings and state live in %APPDATA%\\RockyPet\\ (settings.json, state.json,
-crash.log). A second launch brings the running Rocky back instead.";
+update.json, update.log, crash.log). A second launch brings the running Rocky back instead.";
 
 /// The `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` value for `exe`: the path is
 /// always quoted (it usually contains spaces) and followed by `--autostart`.
@@ -91,6 +100,15 @@ mod tests {
         assert!(o.is_report());
         assert!(parse(["/?"]).help);
         assert!(parse(["-V"]).version);
+    }
+
+    #[test]
+    fn update_flags() {
+        let o = parse(["--autostart", "--skip-update"]);
+        assert!(o.autostart && o.skip_update && !o.finish_update);
+        let o = parse(["--finish-update"]);
+        assert!(o.finish_update && o.unknown.is_empty() && !o.is_report());
+        assert!(!USAGE.contains(HELPER_FLAG), "nobody should try it");
     }
 
     #[test]
@@ -132,7 +150,13 @@ mod tests {
 
     #[test]
     fn usage_mentions_every_flag() {
-        for flag in ["--autostart", "--selftest", "--version", "--help"] {
+        for flag in [
+            "--autostart",
+            "--skip-update",
+            "--selftest",
+            "--version",
+            "--help",
+        ] {
             assert!(USAGE.contains(flag), "{flag}");
         }
     }
