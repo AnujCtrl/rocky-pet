@@ -6,6 +6,7 @@
 #   just win v0.1.0-rc.2   ...as that release (an untagged build never updates itself)
 #   just smoke     `just win`, then `RockyPet.exe --selftest` under wine in a 1080p Xvfb
 #   just wine      `just win`, then run Rocky under wine on your desktop
+#   just update-e2e   Rocky updates himself under wine from a local stand-in for GitHub
 #   just scene     render rocky-core's scene snapshots to PNG
 #
 # `just win` needs no sudo: with mingw-w64-gcc installed it is a plain cargo build;
@@ -22,6 +23,7 @@ root := justfile_directory()
 exe := root / "target" / gnu / "release" / "RockyPet.exe"
 sysroot := root / "target" / "gnu-sysroot"
 wineprefix := root / "target" / "wineprefix"
+no_sound := root / "crates" / "rocky-pet" / "tests" / "no-sound.conf"
 
 # List the recipes.
 default:
@@ -62,14 +64,21 @@ win tag="": _gnu-toolchain
 
 # Headless smoke test: `RockyPet.exe --selftest` under wine inside Xvfb (exit code = result).
 # The virtual screen is 1920x1080 (xvfb-run's default 640x480 is too small for Blip-A's
-# hull at 2x plus the head room Rocky needs on its roof).
+# hull at 2x plus the head room Rocky needs on its roof). The sound goes nowhere: Xvfb only
+# hides windows, and wine would play Rocky's voice on your speakers.
 smoke: win
     #!/usr/bin/env bash
     set -euo pipefail
     mkdir -p "{{ wineprefix }}"
     env -u WAYLAND_DISPLAY -u DISPLAY \
+        PULSE_SERVER=unix:/nonexistent ALSA_CONFIG_PATH="{{ no_sound }}" \
         WINEPREFIX="{{ wineprefix }}" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" \
-        xvfb-run -a -s "-screen 0 1920x1080x24" sh -c 'wineboot -i >/dev/null 2>&1; wine "$1" --selftest; rc=$?; wineserver -k; exit $rc' sh "{{ exe }}"
+        xvfb-run -a -s "-screen 0 1920x1080x24" sh -c 'wineboot -i >/dev/null 2>&1; wine "$1" --selftest; rc=$?; wineserver -k; exit $rc' sh "{{ exe }}" \
+        2> >(grep -v "^ALSA lib" >&2)
+
+# End-to-end test of the updater under wine (crates/rocky-pet/tests/update-e2e/run.sh).
+update-e2e *scenarios: _gnu-toolchain
+    "{{ root }}/crates/rocky-pet/tests/update-e2e/run.sh" {{ scenarios }}
 
 # Run Rocky under wine on this desktop (Ctrl+C or the tray menu's Quit to stop).
 wine: win
@@ -87,6 +96,18 @@ scene:
     mkdir -p target/scene/crops
     cargo run --release --locked -p rocky-core --example render_scene -- target/scene/scene.png target/scene/crops
     echo "wrote {{ root }}/target/scene/scene.png and target/scene/crops/"
+
+# Compile one .rs file for Windows with the same toolchain as `just win`.
+_rustc-win src out: _gnu-toolchain
+    #!/usr/bin/env bash
+    set -euo pipefail
+    args=(--edition 2024 --target {{ gnu }} -O -C strip=symbols -o "{{ out }}" "{{ src }}")
+    if ! command -v x86_64-w64-mingw32-gcc >/dev/null; then
+        export PATH="{{ sysroot }}/shim:$PATH"
+        args+=(--sysroot "{{ sysroot }}" -C linker=clang -C link-self-contained=yes
+            -C link-arg=--target=x86_64-w64-mingw32 -C link-arg=-fuse-ld=lld -C link-arg=-nostartfiles)
+    fi
+    rustc "${args[@]}"
 
 # Assemble the no-sudo mingw sysroot once (skipped when mingw-w64-gcc is installed).
 _gnu-toolchain:
