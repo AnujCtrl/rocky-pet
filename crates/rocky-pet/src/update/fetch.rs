@@ -99,8 +99,10 @@ impl<M: Machine, N: Net> Checker<'_, M, N> {
             ));
             return Ok(Found::ByHand(version));
         }
-        let (exe, digest) = self.download(&release)?;
-        self.install(&version, &exe, digest, manual, state)?;
+        self.download(&release)
+            .and_then(|(exe, digest)| self.install(&version, &exe, digest, manual, state))
+            // Leave the folder as it was; an older update may still be waiting in it.
+            .inspect_err(|_| flow::tidy(self.m, self.paths))?;
         self.m
             .log(&format!("{version} is ready for the next start"));
         Ok(Found::Ready(version))
@@ -170,12 +172,8 @@ impl<M: Machine, N: Net> Checker<'_, M, N> {
             says: &version_line(&version.to_string()),
         };
         flow::stage(self.m, self.paths, self.me, new, manual).map_err(|e| match e {
-            StageError::Disk(e) => {
-                flow::tidy(self.m, self.paths);
-                self.unreachable(e)
-            }
+            StageError::Disk(e) => self.unreachable(e),
             StageError::BadExe(e) => {
-                flow::tidy(self.m, self.paths);
                 // As published, and it does not work here: another try will not help.
                 state.blame(version.clone());
                 self.reject(version, e)

@@ -151,7 +151,8 @@ mod tests {
         assert_eq!(unix_ms(UNIX_EPOCH - Duration::from_secs(1)), 0);
         let t = UNIX_EPOCH + Duration::from_secs(1_765_000_000);
         assert_ne!(seed(t, 1), seed(t, 2));
-        assert_ne!(seed(t, 1), seed(t + Duration::from_nanos(1), 1));
+        // One tick of Windows' clock; it drops anything shorter.
+        assert_ne!(seed(t, 1), seed(t + Duration::from_nanos(100), 1));
         assert_eq!(seed(t, 7), seed(t, 7));
     }
 }

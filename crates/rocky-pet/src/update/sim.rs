@@ -343,8 +343,8 @@ impl Machine for Pc {
         self.atomic(|| fs::remove_dir(dir))
     }
 
-    fn may_replace(&self, _: &Path, _: &Path) -> bool {
-        self.0.writable.get()
+    fn may_replace(&self, _: &Path, dir: &Path) -> bool {
+        self.0.writable.get() && self.make_folder(dir).is_ok()
     }
 
     fn start(&self, path: &Path, args: &[String]) -> io::Result<Process> {
@@ -654,11 +654,17 @@ fn a_power_cut_at_any_moment_never_bricks_rocky() {
 
 #[test]
 fn not_even_a_second_power_cut_during_the_recovery() {
+    // Some ten thousand lives. Windows takes its time over small files, so there (in CI) it
+    // is every seventh; Linux does them all.
+    let every = if cfg!(windows) { 7 } else { 1 };
     for health in [GOOD, CRASHES] {
         let ops = life_with_power_cuts(health, &[]);
         for op in 1..=ops {
             for second in 1..=ops {
                 for how_far in 0..9 {
+                    if !(op + second + u32::from(how_far)).is_multiple_of(every) {
+                        continue;
+                    }
                     let cuts = [
                         Cut {
                             op,
@@ -786,9 +792,7 @@ fn check(pc: &Pc, web: &Web, manual: bool) -> (Result<Found, Trouble>, UpdateSta
 /// Nothing that could be mistaken for a good update, and still the old Rocky.
 fn assert_untouched(pc: &Pc, what: &str) {
     assert!(pc.paths().load_journal().is_none(), "{what}");
-    for path in [pc.paths().new_exe(), pc.paths().candidate()] {
-        assert!(!path.exists(), "{what}: {path:?}");
-    }
+    assert!(!pc.paths().dir.exists(), "{what}: leftovers");
     pc.start_rocky();
     assert_eq!(pc.on_screen().as_deref(), Some(V1), "{what}");
     assert!(pc.is_clean(), "{what}");
@@ -862,6 +866,20 @@ fn a_download_that_is_cut_off_is_thrown_away() {
         assert!(matches!(result, Err(Trouble::Unreachable(_))), "{result:?}");
         assert_untouched(&pc, "half an exe");
     }
+}
+
+#[test]
+fn a_failed_download_does_not_cost_the_update_that_is_already_waiting() {
+    let pc = Pc::new();
+    let (new, newer) = (exe(V2, GOOD), exe(V3, GOOD));
+    check(&pc, &Web::with(&[(V2, &new)]), false).0.unwrap();
+    let mut web = Web::with(&[(V3, &newer), (V2, &new)]);
+    web.set(&cdn(V3, "RockyPet.exe"), page(&newer[..newer.len() / 2]));
+    let result = check(&pc, &web, false).0;
+    assert!(matches!(result, Err(Trouble::Unreachable(_))), "{result:?}");
+    pc.start_rocky();
+    assert_eq!(pc.on_screen().as_deref(), Some(V2));
+    assert!(pc.is_clean());
 }
 
 #[test]

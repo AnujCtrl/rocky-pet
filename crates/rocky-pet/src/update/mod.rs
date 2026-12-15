@@ -30,6 +30,14 @@
 //! | `lock` | held by whoever works in the folder |
 //!
 //! `%APPDATA%\RockyPet\` gets `update.json` (`UpdateState`) and `update.log`.
+//!
+//! # What can still go wrong
+//! One thing: a new version that answers `--version` but dies before it gets to
+//! [`flow::boot`] (the first few calls in `win::app::run`), *and* a power cut in the seconds
+//! between its start and the rollback. The helper is gone then, and the exe at the path never
+//! gets far enough to start another one; `old.exe` next to it still works by hand. Nothing
+//! else runs at that point, short of registering something with Windows for every update.
+//! So keep the way from `main` to `flow::boot` short.
 
 pub mod agent;
 pub mod fetch;
