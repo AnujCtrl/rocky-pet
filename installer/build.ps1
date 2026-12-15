@@ -6,7 +6,8 @@
 
 .DESCRIPTION
   1. cargo build --release -p rocky-pet --target x86_64-pc-windows-msvc, static CRT
-     (no VC++ redistributable needed on the user's machine).
+     (no VC++ redistributable needed on the user's machine). With -Tag the exe knows that
+     it is that release; without, it is a developer build that never updates itself.
   2. RockyPet.exe --selftest: every Win32 subsystem the app uses, plus the core, in one
      run; a non-zero exit fails the build.
   3. iscc installer\RockyPet.iss -> RockyPet-Setup.exe.
@@ -25,7 +26,8 @@
 param(
   # Where the binaries, checksums and reports go (relative to the repository root).
   [string] $OutDir = 'dist',
-  # Release tag (v<version>). Must match the crate version; fills the winget manifest.
+  # Release tag (v<version>). Must match the crate version; becomes the version the exe
+  # reports and compares with newer releases, and fills the winget manifest.
   [string] $Tag = '',
   # Skip the silent install / uninstall round trip.
   [switch] $SkipInstallerTest
@@ -56,7 +58,7 @@ function Add-Summary([string] $Markdown) {
   if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $Markdown }
 }
 
-# The crate version (workspace.package.version), as RockyPet.exe --version reports it.
+# The crate version (workspace.package.version).
 function Get-CrateVersion {
   $json = & cargo metadata --no-deps --format-version 1 --locked
   if ($LASTEXITCODE -ne 0) { throw "cargo metadata exited with $LASTEXITCODE" }
@@ -132,7 +134,17 @@ function Get-RunValue {
   return $key.GetValue('RockyPet', $null)
 }
 
-function Test-Installer([string] $Setup, [string] $CrateVersion) {
+# What RockyPet.exe --version prints has to be exact: the updater of the version before asks
+# a downloaded exe the same question and rejects any other answer.
+function Assert-Identity([string] $Exe, [string] $Identity) {
+  $reported = (& $Exe --version | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0 -or $reported -ne "RockyPet $Identity") {
+    throw "$Exe --version printed '$reported' (exit $LASTEXITCODE), expected 'RockyPet $Identity'"
+  }
+  return $reported
+}
+
+function Test-Installer([string] $Setup, [string] $Identity) {
   $installDir = Join-Path $env:LOCALAPPDATA 'Programs\RockyPet'
   $installed = Join-Path $installDir 'RockyPet.exe'
   $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Rocky Pet.lnk'
@@ -149,16 +161,19 @@ function Test-Installer([string] $Setup, [string] $CrateVersion) {
   $expected = "`"$installed`" --autostart"
   $actual = Get-RunValue
   if ($actual -ne $expected) { throw "HKCU Run\RockyPet is '$actual', expected '$expected'" }
-  $reported = (& $installed --version | Out-String).Trim()
-  if ($LASTEXITCODE -ne 0 -or $reported -ne "RockyPet $CrateVersion") {
-    throw "installed RockyPet.exe --version printed '$reported' (exit $LASTEXITCODE)"
-  }
+  $reported = Assert-Identity $installed $Identity
   Write-Host "installed: $installed ($reported), Run = $actual"
+
+  # What a waiting update leaves next to the exe has to go with it.
+  $updateDir = "$installed.update"
+  New-Item -ItemType Directory -Force -Path $updateDir | Out-Null
+  Set-Content -LiteralPath (Join-Path $updateDir 'new.exe') -Value 'a waiting update'
 
   $uninstaller = Join-Path $installDir 'unins000.exe'
   Start-Process -FilePath $uninstaller -Wait -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
   # unins000.exe re-launches itself from %TEMP% and returns at once: wait for its work.
   Wait-Until { -not (Test-Path -LiteralPath $installed) } 90 'RockyPet.exe to be uninstalled'
+  Wait-Until { -not (Test-Path -LiteralPath $updateDir) } 30 'the update folder to go'
   Wait-Until { -not (Test-Path -LiteralPath $shortcut) } 30 'the Start menu shortcut to go'
   Wait-Until { -not (Get-RunValue) } 30 'the HKCU Run value to go'
   Write-Host 'uninstalled: files, shortcut and Run value removed'
@@ -167,19 +182,29 @@ function Test-Installer([string] $Setup, [string] $CrateVersion) {
 $crateVersion = Get-CrateVersion
 $version = Resolve-Version $crateVersion $Tag
 $numeric = ($version -split '[-+]')[0]
+# See crates/rocky-pet/build.rs: an exe without a tag is not a release.
+$identity = if ($Tag) { $version } else { "$crateVersion+dev" }
 $exeOut = Join-Path $Out 'RockyPet.exe'
 $setupOut = Join-Path $Out 'RockyPet-Setup.exe'
-Write-Host "RockyPet $version (crate $crateVersion, file version $numeric) -> $Out"
+Write-Host "RockyPet $version (crate $crateVersion, file version $numeric, exe $identity) -> $Out"
 
 Write-Step "cargo build --release -p rocky-pet --target $Target (static CRT)"
 $saved = $env:RUSTFLAGS
+$savedTag = $env:ROCKYPET_RELEASE_TAG
+$savedPort = $env:ROCKYPET_UPDATE_TEST_PORT
 $env:RUSTFLAGS = '-C target-feature=+crt-static'
+$env:ROCKYPET_RELEASE_TAG = $Tag
+# Never package an exe that takes its updates from the test server.
+$env:ROCKYPET_UPDATE_TEST_PORT = ''
 try {
   Invoke-Checked cargo @('build', '--release', '--locked', '-p', 'rocky-pet', '--target', $Target)
 } finally {
   $env:RUSTFLAGS = $saved
+  $env:ROCKYPET_RELEASE_TAG = $savedTag
+  $env:ROCKYPET_UPDATE_TEST_PORT = $savedPort
 }
 Copy-Item -LiteralPath (Join-Path $Root "target/$Target/release/RockyPet.exe") -Destination $exeOut -Force
+Write-Host "built: $(Assert-Identity $exeOut $identity)"
 
 Write-Step 'RockyPet.exe --selftest'
 # Capturing stdout makes PowerShell wait for the GUI-subsystem exe to exit.
@@ -203,7 +228,7 @@ Invoke-Checked $iscc @('/Qp', "/DAppVersion=$version", "/DAppVersionNumeric=$num
 
 if (-not $SkipInstallerTest) {
   Write-Step 'installer round trip (silent install, checks, silent uninstall)'
-  Test-Installer $setupOut $crateVersion
+  Test-Installer $setupOut $identity
 }
 
 Write-Step 'checksums'

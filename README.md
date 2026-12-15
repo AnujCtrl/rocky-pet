@@ -19,7 +19,8 @@ to install), with a per-user **`RockyPet-Setup.exe`** installer.
 | **Portable** | Download `RockyPet.exe` from the same release and double-click it. |
 | **winget** | Each release attaches a filled `AnujCtrl.RockyPet.yaml`: `winget install --manifest AnujCtrl.RockyPet.yaml`. |
 
-Every release binary ships with a `.sha256` file. Settings and progress live in
+Every release binary ships with a `.sha256` file. Rocky keeps himself up to date from there,
+see [Updates and privacy](#updates-and-privacy). Settings and progress live in
 `%APPDATA%\RockyPet\` (`settings.json`, `state.json`); settings from the old Python version
 (`~\.rocky-pet\settings.json`) are migrated on first start.
 
@@ -97,9 +98,36 @@ Transparent pixels are click-through; Rocky hides on his own while a fullscreen 
 or presentation runs; per-monitor DPI and multi-monitor aware; one instance at a time;
 tray icon with tooltip and menu; a global show/hide hotkey (`Ctrl+Shift+R` by default); a
 native settings window (hotkey, volume, mute, intervals, focus and hydration timers,
-footsteps, pixel scale, launch on startup). There are no global keyboard or mouse hooks:
+footsteps, pixel scale, launch on startup, automatic updates). There are no global keyboard or mouse hooks:
 Rocky only looks at where the cursor is, and at the mouse button only while the cursor is on
 the taskbar or on something he is playing with.
+
+### Updates and privacy
+Rocky updates himself, installed or portable, and you will hardly notice. A few minutes after
+he starts, and then once a day, he asks GitHub whether there is a newer release. If there is
+one, he downloads it in the background, checks its SHA-256 and that it starts, and swaps it
+in the next time he is started. He never asks you to restart, and being offline is fine. If
+a new version does not work on your PC, the old one comes back by itself and that release is
+left alone.
+
+- **Now, please:** *Check for updates* in the menu; he answers in his speech bubble. When a
+  new version is waiting, the menu also has *Update to ... (restarts Rocky)*.
+- **No, thanks:** switch off *Keep Rocky up to date* in the settings (`"auto_update": false`
+  in `settings.json`). Rocky then never goes online unless you use *Check for updates*.
+- **What GitHub sees:** anonymous downloads over HTTPS from `api.github.com`, `github.com`
+  and GitHub's download host, with the user agent `RockyPet/<version>`. No account, no
+  identifier, no telemetry, and nothing about you, your settings or your PC. Like every web
+  server, GitHub sees your IP address. Rocky has no other network code.
+- **Which releases:** stable versions only move to newer stable versions; previews
+  (`-rc.1`) also to newer previews.
+- **Where Rocky may not write** (say, a folder only an administrator can change), he does not
+  try to get permission: the menu gets a link to the release page instead.
+
+An update in progress lives in a hidden folder `RockyPet.exe.update` next to the exe and is
+gone afterwards; `update.json` and `update.log` in `%APPDATA%\RockyPet\` remember what
+happened. `RockyPet.exe --skip-update` starts the version that is there. Binaries are not
+code-signed yet: the checksum comes from the same GitHub release as the exe, so it protects
+against broken downloads, not against a hijacked GitHub account.
 
 ## How to interact
 
@@ -110,7 +138,7 @@ the taskbar or on something he is playing with.
 | Rub the mouse over him | gets petted: happy, then excited, then sparkles |
 | Drag a gift or answer chip onto him | answers / accepts the gift |
 | Knock (click) three times on the taskbar | climbs in to have a look; knock elsewhere and he pops up there |
-| Right-click him or the tray icon | the menu: pet, ask, gift, jazz hands, stunt, **Do Something Fun!**, nap, focus, free roam, pause, mute, hide, **Open Blip-A Ship**, settings, quit |
+| Right-click him or the tray icon | the menu: pet, ask, gift, jazz hands, stunt, **Do Something Fun!**, nap, focus, free roam, pause, mute, hide, **Open Blip-A Ship**, settings, check for updates, quit |
 | `Ctrl+Shift+R` | show / hide |
 
 ## How it is built
@@ -123,7 +151,7 @@ crates/rocky-core   the whole pet, platform-neutral and unit-tested on Linux:
                     Blip-A ship), audio mixer
 crates/rocky-pet    RockyPet.exe: the native Win32 shell (windows-sys, no GUI framework):
                     layered windows via UpdateLayeredWindow, tray, hotkey, settings
-                    dialog, waveOut audio, autostart, fullscreen probe, --selftest
+                    dialog, waveOut audio, autostart, fullscreen probe, updater, --selftest
 assets/             sprite sheets, the ship and its trophies, baked voice clips,
                     content.json, font, icon (all embedded)
 installer/          Inno Setup script, build.ps1 (build + selftest + package), winget
@@ -139,7 +167,7 @@ DLLs.
 
 `RockyPet.exe --selftest` boots every OS surface the app uses (layered windows and their
 click-through styles, the Blip-A window end to end, all twelve activities, tray, hotkey,
-audio, persistence, the core checks) and exits non-zero on any failure; CI runs it on `windows-latest`.
+audio, persistence, a whole update and a rollback on throwaway copies, the core checks) and exits non-zero on any failure; CI runs it on `windows-latest`.
 
 ## Building
 
@@ -152,8 +180,14 @@ just clippy   # rustfmt check + clippy (warnings are errors), Linux and Windows 
 just win      # cross-build target/x86_64-pc-windows-gnu/release/RockyPet.exe
 just smoke    # just win, then RockyPet.exe --selftest under wine in a 1080p Xvfb
 just wine     # just win, then run Rocky under wine on your desktop
+just update-e2e   # Rocky updates himself under wine from a local stand-in for GitHub
 just scene    # render everything rocky-core draws over a mock desktop to PNG
 ```
+
+The exe has to know which release it is, because `v0.1.0-rc.1` and `v0.1.0` are built from
+the same crate version. `just win v0.1.0-rc.2` (or `installer/build.ps1 -Tag v0.1.0-rc.2`)
+builds that release; without a tag you get a `0.1.0+dev` build, which never looks for updates
+and never replaces itself.
 
 On Windows, `pwsh installer/build.ps1` builds the MSVC release (static CRT), runs the
 selftest, compiles `RockyPet-Setup.exe` with Inno Setup 6, round-trips a silent install
