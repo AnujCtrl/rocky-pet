@@ -100,6 +100,7 @@ pub fn entries(state: &TrayState, free_roam: bool) -> Vec<Entry> {
         item(MenuCmd::JazzHands, "Jazz hands!", false),
         item(MenuCmd::BuildStunt, "Build a Xenonite stunt", false),
         item(MenuCmd::TakeNap, "Take a nap", false),
+        item(MenuCmd::RandomActivity, "Do Something Fun!", false),
         Entry::Separator,
         item(MenuCmd::ToggleFocus, state.focus_label.clone(), false),
         item(MenuCmd::ToggleRoamMode, "Free roam", free_roam),

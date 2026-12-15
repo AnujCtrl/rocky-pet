@@ -380,6 +380,9 @@ impl App {
             Output::UpdateShip(model) => self.update_ship(model),
             Output::HideShip => self.hide_ship(),
             Output::SetPetSparkle(level) => self.set_pet_sparkle(level),
+            // No activity window yet: `gfx::activity_view::render_activity` draws the scene
+            // for one directly above Rocky's window (see `rocky_core::mind::activities`).
+            Output::ShowActivity(_) | Output::HideActivity => {}
         }
     }
 

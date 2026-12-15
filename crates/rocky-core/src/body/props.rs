@@ -483,6 +483,125 @@ impl ShipClimbRun {
     }
 }
 
+// --------------------------------------------------------------------------------------
+// Climbing down from the ship
+// --------------------------------------------------------------------------------------
+
+/// How long letting the ladder down from the hull roof takes.
+pub const SHIP_UNROLL_MS: u32 = 700;
+
+/// Which part of a climb down from the ship is running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShipDescentStage {
+    /// Walking along the roof to the ladder's column (no prop yet).
+    Approach,
+    /// The ladder unrolls from the roof down to the floor.
+    Unroll,
+    Climb,
+}
+
+/// What one [`ShipDescentRun::advance`] substep did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShipDescentStep {
+    Continue,
+    /// His feet reached the floor.
+    Arrived,
+}
+
+/// A climb from the ship's hull roof down to the taskbar: the mirror of [`ShipClimbRun`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShipDescentRun {
+    pub ladder_x: i32,
+    /// The hull roof he starts from.
+    pub top_y: i32,
+    /// The taskbar floor.
+    pub bottom_y: i32,
+    stage: ShipDescentStage,
+    /// Substeps spent unrolling.
+    unrolled: u32,
+    /// Pixels climbed down.
+    climbed: f32,
+}
+
+impl ShipDescentRun {
+    pub fn new(ladder_x: i32, top_y: i32, bottom_y: i32) -> Self {
+        Self {
+            ladder_x,
+            top_y,
+            bottom_y,
+            stage: ShipDescentStage::Approach,
+            unrolled: 0,
+            climbed: 0.0,
+        }
+    }
+
+    pub fn stage(&self) -> ShipDescentStage {
+        self.stage
+    }
+
+    /// He stands at the ladder's column: let it down.
+    pub fn start_unroll(&mut self) {
+        self.stage = ShipDescentStage::Unroll;
+        self.unrolled = 0;
+        self.climbed = 0.0;
+    }
+
+    /// The ladder, growing downwards from the roof while it unrolls.
+    pub fn prop(&self) -> Option<Prop> {
+        let len = (self.bottom_y - self.top_y).max(0) as f32;
+        let down = match self.stage {
+            ShipDescentStage::Approach => return None,
+            ShipDescentStage::Unroll => self.unrolled as f32 / substeps(SHIP_UNROLL_MS) as f32,
+            ShipDescentStage::Climb => 1.0,
+        };
+        Some(Prop::Ladder {
+            x: self.ladder_x,
+            bottom_y: self.top_y + (len * down.clamp(0.0, 1.0)).round() as i32,
+            top_y: self.top_y,
+            progress: 1.0,
+        })
+    }
+
+    /// His foot anchor (`None` while walking: the body moves him).
+    pub fn foot(&self) -> Option<Vec2> {
+        let x = self.ladder_x as f32;
+        match self.stage {
+            ShipDescentStage::Approach => None,
+            ShipDescentStage::Unroll => Some(Vec2::new(x, self.top_y as f32)),
+            ShipDescentStage::Climb => Some(Vec2::new(x, self.top_y as f32 + self.climbed)),
+        }
+    }
+
+    pub fn mode(&self) -> AnimState {
+        match self.stage {
+            ShipDescentStage::Approach => AnimState::Run,
+            ShipDescentStage::Unroll => AnimState::Idle,
+            ShipDescentStage::Climb => AnimState::Climb,
+        }
+    }
+
+    /// Advance one physics substep at sprite scale `scale` (nothing while approaching).
+    pub fn advance(&mut self, scale: f32) -> ShipDescentStep {
+        match self.stage {
+            ShipDescentStage::Approach => {}
+            ShipDescentStage::Unroll => {
+                self.unrolled += 1;
+                if self.unrolled >= substeps(SHIP_UNROLL_MS) {
+                    self.stage = ShipDescentStage::Climb;
+                }
+            }
+            ShipDescentStage::Climb => {
+                let height = (self.bottom_y - self.top_y).max(0) as f32;
+                self.climbed = (self.climbed + CLIMB_SPEED_1X * scale * DT).min(height);
+                if self.climbed >= height {
+                    return ShipDescentStep::Arrived;
+                }
+            }
+        }
+        ShipDescentStep::Continue
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -722,6 +841,35 @@ mod tests {
         assert_eq!(run.foot(), Some(Vec2::new(700.0, 600.0)));
         assert_eq!(ShipClimbRun::climb_facing(Direction::SE), Direction::NE);
         assert_eq!(ShipClimbRun::climb_facing(Direction::SW), Direction::NW);
+    }
+
+    #[test]
+    fn ship_descent_unrolls_downwards_then_climbs_to_the_floor() {
+        let mut run = ShipDescentRun::new(700, 600, 1032);
+        assert_eq!(run.prop(), None, "no ladder while walking over");
+        assert_eq!(run.foot(), None);
+        run.start_unroll();
+        let mut reach = 600;
+        while run.stage() == ShipDescentStage::Unroll {
+            let Some(Prop::Ladder {
+                top_y, bottom_y, ..
+            }) = run.prop()
+            else {
+                panic!("a ladder while unrolling")
+            };
+            assert_eq!(top_y, 600, "it hangs from the roof");
+            assert!(bottom_y >= reach);
+            reach = bottom_y;
+            assert_eq!(run.advance(2.0), ShipDescentStep::Continue);
+        }
+        let mut last = 600.0;
+        while run.advance(2.0) != ShipDescentStep::Arrived {
+            let y = run.foot().unwrap().y;
+            assert!(y >= last && y - last < 2.0, "smoothly down");
+            last = y;
+            assert_eq!(run.mode(), AnimState::Climb);
+        }
+        assert_eq!(run.foot(), Some(Vec2::new(700.0, 1032.0)));
     }
 
     #[test]

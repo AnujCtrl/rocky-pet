@@ -13,8 +13,10 @@
 //! | [`bubble`] | the speech bubble (with tail placement and flipping) |
 //! | [`panel`] | the question / gift panel, hit-testing and the drag ghost |
 //! | [`props_view`] | the Xenonite ladder and zipline |
+//! | [`activity_view`] | Rocky's activities: hatches, carried items and all their props |
 //! | [`ship`] | Rocky's ship *Blip-A*: the app window with its trophy shelf |
 
+pub mod activity_view;
 pub mod bubble;
 pub mod panel;
 pub mod props_view;
@@ -23,6 +25,7 @@ pub mod ship;
 pub mod sprites;
 pub mod text;
 
+pub use activity_view::{render_activity, render_carried_item};
 pub use bubble::{BubbleImage, PlacedBubble, place_bubble, render_bubble};
 pub use panel::{HitTarget, PanelView};
 pub use props_view::render_prop;
