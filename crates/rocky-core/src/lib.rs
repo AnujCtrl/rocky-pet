@@ -30,6 +30,7 @@ pub mod settings;
 
 pub use anim::{
     AnimClock, AnimKey, AnimState, Direction, FOOT_BOTTOM_PAD_1X, HEAD_TOP_PAD_1X, Sound, TILE_PX,
+    ZIP_GRIP_ROW_1X,
 };
 pub use audio::Mixer;
 pub use geom::{IRect, IVec2, Monitor, Vec2};

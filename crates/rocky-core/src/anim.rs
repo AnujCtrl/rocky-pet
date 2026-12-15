@@ -31,23 +31,32 @@ pub const TILE_PX: u32 = 96;
 
 /// Transparent rows between the lowest opaque pixel and the bottom of a 1x tile.
 ///
-/// Measured on `assets/sprites/idle.png`: 13 for every NE frame; the SE/SW/NW idle rows
-/// measure 9-10 and run frames bounce between 8 and 17. Body placement treats the foot
-/// anchor as `13 * scale` px above the tile bottom (see [`sprite_rect`]).
+/// The sheets are drawn for a camera 6 degrees above the floor, so every grounded frame of
+/// every sheet stands on tile row 82 and the floor line is the top of row 83: the foot
+/// anchor is `13 * scale` px above the tile bottom (see [`sprite_rect`]).
 pub const FOOT_BOTTOM_PAD_1X: i32 = 13;
 
-/// Transparent rows above Rocky's head in a 1x tile: the minimum over every idle and run
-/// frame (19; most frames 25-32). Emotion frames: excited jumps reach 9, sleep sits at 35.
-/// Use it to anchor the speech bubble just above his head.
-pub const HEAD_TOP_PAD_1X: i32 = 19;
+/// Transparent rows above a standing Rocky in a 1x tile: his idle frames top out at rows
+/// 39-40, so he is 44 px tall. Use it to anchor the speech bubble just above him (raised
+/// claws and jumps reach higher).
+pub const HEAD_TOP_PAD_1X: i32 = 39;
+
+/// The tile row where the cable runs through Rocky's claws in `zip.png` (at the tile's
+/// middle column): 64 px above the floor line, well above [`HEAD_TOP_PAD_1X`] because he
+/// hangs from stretched arms.
+pub const ZIP_GRIP_ROW_1X: i32 = 19;
 
 /// Walk-cycle speed (app.py `RUN_FPS`).
 pub const RUN_FPS: u32 = 12;
 /// Idle breathing speed (app.py `IDLE_FPS`).
 pub const IDLE_FPS: u32 = 7;
 
-/// Everything Rocky can look like. The first ten have a sprite sheet in `assets/sprites/`;
-/// `Climb`, `Zip` and `Fall` are physics poses that `gfx::Sprites` maps onto existing frames.
+/// How fast the ladder climb plays: its 8 frames climb 40 px, so 15 fps is the 75 px/s of
+/// `body::props::CLIMB_SPEED_1X` and his claws stay put on the rails.
+pub const CLIMB_FPS: u32 = 15;
+
+/// Everything Rocky can look like. All but `Fall` have a sprite sheet in `assets/sprites/`;
+/// `Climb`, `Zip` and `Fall` are physics poses (`gfx::Sprites` shows `Dragged` for `Fall`).
 #[derive(
     Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
 )]
@@ -89,7 +98,7 @@ impl AnimState {
     ];
 
     /// States with their own `assets/sprites/<name>.png` sheet, in `ALL` order.
-    pub const WITH_SHEET: [AnimState; 10] = [
+    pub const WITH_SHEET: [AnimState; 12] = [
         Self::Idle,
         Self::Run,
         Self::Happy,
@@ -100,6 +109,8 @@ impl AnimState {
         Self::Greeting,
         Self::Thinking,
         Self::Dragged,
+        Self::Climb,
+        Self::Zip,
     ];
 
     /// Reactions (sprites.py `EMOTION_STATES`); the `emotion` field of content.json.
@@ -136,11 +147,11 @@ impl AnimState {
 
     /// True when `assets/sprites/<name>.png` exists for this state.
     pub const fn has_sheet(self) -> bool {
-        !matches!(self, Self::Climb | Self::Zip | Self::Fall)
+        !matches!(self, Self::Fall)
     }
 
     /// True for the 4-direction isometric sheets (one row per [`Direction`]); every other
-    /// sheet is a single front-facing strip that ignores the direction.
+    /// sheet is a single strip that ignores the direction (`Zip` is mirrored to go left).
     pub const fn is_directional(self) -> bool {
         matches!(self, Self::Idle | Self::Run)
     }
@@ -158,9 +169,24 @@ impl AnimState {
             Self::Greeting => 10,
             Self::Thinking => 8,
             Self::Dragged => 12,
-            Self::Climb => 10,
+            Self::Climb => CLIMB_FPS,
             Self::Zip => 12,
             Self::Fall => 12,
+        }
+    }
+
+    /// How far above [`HEAD_TOP_PAD_1X`] this pose reaches at its highest (1x px): his
+    /// raised claws, or his carapace when he is carried. A speech bubble leaves that room.
+    pub const fn reach_1x(self) -> i32 {
+        match self {
+            Self::Climb => 36,
+            Self::Excited => 35,
+            Self::Zip => 26,
+            Self::Greeting => 22,
+            Self::Happy => 20,
+            Self::Dragged | Self::Fall => 15,
+            Self::Curious => 3,
+            Self::Idle | Self::Run | Self::Sad | Self::Sleep | Self::Thinking => 0,
         }
     }
 
@@ -291,7 +317,8 @@ impl Sound {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AnimKey {
     pub state: AnimState,
-    /// Ignored by front-facing (non-[`AnimState::is_directional`]) sheets.
+    /// Ignored by the single-strip (non-[`AnimState::is_directional`]) sheets, except that
+    /// `Zip` is mirrored when it faces left.
     pub dir: Direction,
     /// Frames per second; 0 freezes on the first frame.
     pub fps: u32,
@@ -404,7 +431,8 @@ pub const fn foot_of_sprite_rect(rect: IRect, scale: u32) -> IVec2 {
     )
 }
 
-/// Where a speech-bubble tail should point: just above Rocky's head, centred on him.
+/// Where a speech-bubble tail should point: just above Rocky's head, centred on him
+/// ([`AnimState::reach_1x`] higher when he raises his claws).
 pub const fn head_anchor(foot: IVec2, scale: u32) -> IVec2 {
     let r = sprite_rect(foot, scale);
     IVec2::new(foot.x, r.top + HEAD_TOP_PAD_1X * scale as i32)
@@ -466,6 +494,7 @@ mod tests {
         assert_eq!(AnimState::Run.default_fps(), 12);
         assert_eq!(AnimState::Idle.default_fps(), 7);
         assert_eq!(AnimState::Sleep.default_fps(), 4);
+        assert_eq!(AnimState::Climb.default_fps(), 15);
         // Every voice clip except the footstep belongs to exactly one state.
         let voiced: Vec<_> = AnimState::ALL
             .into_iter()
@@ -541,7 +570,8 @@ mod tests {
         for scale in 1..=8 {
             assert_eq!(foot_of_sprite_rect(sprite_rect(foot, scale), scale), foot);
         }
-        assert_eq!(head_anchor(foot, 2), IVec2::new(500, r.top + 38));
+        assert_eq!(head_anchor(foot, 2), IVec2::new(500, r.top + 78));
+        assert_eq!(head_anchor(foot, 2).y, foot.y - 88, "he is 44 px tall");
         assert!(head_anchor(foot, 3).y < foot.y);
     }
 }

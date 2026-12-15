@@ -21,11 +21,13 @@ use crate::body::BodyCommand;
 use crate::body::physics::HEAD_ROOM_1X;
 use crate::geom::{IRect, Vec2};
 
-/// A bubble leaves this much room for what he holds up over his head (1x px).
-pub(super) const RAISED_CLAW_1X: f32 = 18.0;
+/// What he holds up over his head shows this far above his claws (1x px).
+pub(super) const HELD_UP_1X: i32 = 8;
+/// ...and the waving wands of the parking valet this far.
+const WANDS_UP_1X: i32 = 18;
 /// How far under the floor line he has to be to be out of sight, with whatever he holds up
 /// over his head (1x px).
-const CRAWL_DEPTH_1X: f32 = 86.0;
+const CRAWL_DEPTH_1X: f32 = 90.0;
 /// Depth at which his carapace and raised claws show above the rim (1x px).
 const PEEK_DEPTH_1X: f32 = 24.0;
 /// A forgotten crawlspace inspection ends by itself.
@@ -60,13 +62,15 @@ const CURSOR_HOOK_MS: u32 = 400;
 const DRIFT_MS: u32 = 1_300;
 const TIGHTEN_MS: u32 = 1_000;
 const SPIN_MS: u32 = 900;
-/// Hull bolts as fractions of the ship window, in the order he visits them.
+/// Hull bolts as fractions of the ship (from the deck down to the keel, as wide as the
+/// deck), in the order he visits them: the corners of the hub's frame, and the keel band in
+/// between.
 const BOLTS: [(f32, f32); 5] = [
-    (0.33, 0.13),
-    (0.30, 0.48),
-    (0.52, 0.62),
-    (0.76, 0.48),
-    (0.70, 0.13),
+    (0.024, 0.313),
+    (0.018, 0.596),
+    (0.582, 0.934),
+    (0.982, 0.596),
+    (0.971, 0.313),
 ];
 const SIGNAL_MS: u32 = 1_400;
 const TAPE_MS: u32 = 900;
@@ -694,6 +698,14 @@ impl Act {
         }
     }
 
+    /// How far the props in his raised claws reach above them (1x px).
+    pub fn reach_1x(&self) -> i32 {
+        match self {
+            Self::Valet(v) if v.glow > 0.0 => WANDS_UP_1X,
+            _ => 0,
+        }
+    }
+
     pub fn speaks_from(&self) -> Option<Vec2> {
         match self {
             // His voice comes out of the taskbar where he spoke, or from above the hatch he
@@ -701,7 +713,8 @@ impl Act {
             Self::Crawl(c) if c.under => {
                 let above = if c.peek.is_some() {
                     // Above his raised claw, so that the souvenir stays in view.
-                    HEAD_ROOM_1X + RAISED_CLAW_1X - PEEK_DEPTH_1X
+                    HEAD_ROOM_1X + (AnimState::Excited.reach_1x() + HELD_UP_1X) as f32
+                        - PEEK_DEPTH_1X
                 } else {
                     6.0
                 };
@@ -885,11 +898,11 @@ impl Act {
                     let (a, b) = v.angles();
                     out.push(ActivityProp::ValetWands {
                         left: Wand {
-                            grip: (s.foot + Vec2::new(-20.0, -60.0) * sc).round(),
+                            grip: (s.foot + Vec2::new(-24.0, -64.0) * sc).round(),
                             angle: a,
                         },
                         right: Wand {
-                            grip: (s.foot + Vec2::new(15.0, -64.0) * sc).round(),
+                            grip: (s.foot + Vec2::new(17.0, -72.0) * sc).round(),
                             angle: b,
                         },
                         glow: v.glow,
@@ -2526,7 +2539,7 @@ impl HullWalk {
                 ) * sc;
                 self.at = self.from.lerp(goal, k) + out * bulge;
                 let foot = o + self.at + bob * ramp(run.t, 600);
-                cues.push(pose(foot, AnimState::Zip, Direction::SE));
+                cues.push(pose(foot, AnimState::Fall, Direction::SE));
                 if self.ms < DRIFT_MS {
                     return false;
                 }
@@ -2563,7 +2576,7 @@ impl HullWalk {
                 let k = ease_in_out(ramp(run.t, 1_700));
                 let over = Vec2::new(0.0, -30.0 * sc) * (4.0 * k * (1.0 - k));
                 let foot = o + self.from.lerp(home, k) + over;
-                cues.push(pose(foot, AnimState::Zip, Direction::SE));
+                cues.push(pose(foot, AnimState::Fall, Direction::SE));
                 if run.t < 1_700 {
                     return false;
                 }

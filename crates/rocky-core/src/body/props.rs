@@ -22,7 +22,7 @@ use std::ops::RangeInclusive;
 
 use fastrand::Rng;
 
-use super::physics::{DT, GRAVITY_1X, HEAD_ROOM_1X, MARGIN_1X, substeps, walking_direction};
+use super::physics::{DT, GRAVITY_1X, MARGIN_1X, ZIP_HANG_1X, substeps, walking_direction};
 use crate::anim::{AnimState, Direction};
 use crate::geom::{IRect, IVec2, Vec2};
 use crate::io::Prop;
@@ -72,7 +72,7 @@ pub struct StuntPlan {
     pub bottom_y: i32,
     /// Where his feet are at the top of the ladder.
     pub top_y: i32,
-    /// The cable's upper end: straight above the ladder top, at his head.
+    /// The cable's upper end: straight above the ladder top, at his raised claws.
     pub zip_from: IVec2,
     /// The cable's lower end, across the monitor.
     pub zip_to: IVec2,
@@ -133,7 +133,7 @@ pub fn cable_tangent(from: IVec2, to: IVec2, sag: f32, u: f32) -> Vec2 {
 pub fn plan_stunt(work: IRect, foot_x: f32, scale: u32, rng: &mut Rng) -> Option<StuntPlan> {
     let s = scale.max(1) as f32;
     let margin = MARGIN_1X * s;
-    let hang = HEAD_ROOM_1X * s;
+    let hang = ZIP_HANG_1X * s;
     let floor = work.bottom as f32;
     let (lo, hi) = (
         (work.left as f32 + margin).ceil(),
@@ -259,7 +259,7 @@ impl StuntRun {
         match self.stage {
             StuntStage::Build => Vec2::new(x, self.plan.bottom_y as f32),
             StuntStage::Climb => Vec2::new(x, self.plan.bottom_y as f32 - self.climbed),
-            StuntStage::Zip => self.plan.cable_point(self.u) + Vec2::new(0.0, HEAD_ROOM_1X * scale),
+            StuntStage::Zip => self.plan.cable_point(self.u) + Vec2::new(0.0, ZIP_HANG_1X * scale),
         }
     }
 
@@ -719,7 +719,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(p.ladder_x, 128, "4x margin");
-        assert_eq!(p.zip_from.y, p.top_y - 256, "4x head room");
+        assert_eq!(p.zip_from.y, p.top_y - 256, "he hangs 64 px below it, 4x");
     }
 
     #[test]

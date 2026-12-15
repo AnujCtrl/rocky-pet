@@ -5,10 +5,11 @@
 //! cargo run --example render_ship -p rocky-core [-- OUT.png]
 //! ```
 //!
-//! Writes `/tmp/rocky_ship_preview.png` by default: on the left, the ship with Rocky
-//! perched on its roof mid-petting (sparkles) while an unlocked trophy is hovered; on the
-//! right, a fresh ship (mostly locked, a locked trophy hovered) with Rocky on the taskbar.
-//! A 2x zoom of the left ship is written next to it (`..._zoom.png`).
+//! Writes `/tmp/rocky_ship_preview.png` by default: at the top left, the ship with Rocky
+//! perched on its bronze deck mid-petting (sparkles) while an unlocked trophy is hovered;
+//! at the bottom right, a fresh ship (mostly locked, a locked trophy hovered) with Rocky on
+//! the taskbar under it. 2x zooms of both ships' middles are written next to it
+//! (`..._zoom.png`).
 
 use std::path::{Path, PathBuf};
 
@@ -20,8 +21,8 @@ use rocky_core::gfx::sprites::{Sprites, render_rocky_fx};
 use rocky_core::io::{ShipViewModel, TrophyId};
 use rocky_core::mind::bond;
 
-const W: u32 = 1280;
-const H: u32 = 760;
+const W: u32 = 1760;
+const H: u32 = 1080;
 const TASKBAR: i32 = 48;
 const SCALE: u32 = 2;
 
@@ -33,7 +34,7 @@ fn main() {
     let sprites = Sprites::load();
     let mut scene = desktop();
 
-    // Left: a well-loved ship, Rocky aboard and glowing from petting.
+    // Top left: a well-loved ship, Rocky aboard and glowing from petting.
     let loved = ShipViewModel {
         bond_title: "Lab Partner".to_owned(),
         bond_points: 52,
@@ -51,22 +52,24 @@ fn main() {
         ]),
         rocky_on_ship: true,
     };
-    let view = ShipView::layout(&loved, SCALE);
+    let view = ShipView::new(SCALE);
     let mut ship = Canvas::default();
     view.render(
         &loved,
         Some(ShipHit::Trophy(TrophyId::TapeMeasure)),
         &mut ship,
     );
-    let at = IVec2::new(70, 250);
+    let at = IVec2::new(30, 110);
     scene.alpha_over(&ship, at);
-    let foot = IVec2::new(at.x + view.size().x / 2 + 40, at.y);
+    // His feet on the deck's top edge, as `Body` puts them.
+    let roof = view.roof_rect_local().offset(at);
+    let foot = IVec2::new(roof.left + 110, roof.top);
     let key = AnimKey::looping(AnimState::Idle, Direction::SE);
     let mut rocky = Canvas::default();
     render_rocky_fx(sprites.frame(key, 0), SCALE, false, 0.85, 420, &mut rocky);
     scene.alpha_over(&rocky, sprite_rect(foot, SCALE).top_left());
 
-    // Right: a brand-new ship (two trophies), a locked one hovered, Rocky on the taskbar.
+    // Bottom right: a brand-new ship (two trophies), a locked one hovered, Rocky on the taskbar.
     let fresh = ShipViewModel {
         bond_title: "Strange Alien".to_owned(),
         bond_points: 6,
@@ -79,14 +82,13 @@ fn main() {
         trophies: bond::trophy_shelf(&[TrophyId::XenonitePrism, TrophyId::EridianStarChart]),
         rocky_on_ship: false,
     };
-    let view2 = ShipView::layout(&fresh, SCALE);
     let mut ship2 = Canvas::default();
-    view2.render(
+    view.render(
         &fresh,
         Some(ShipHit::Trophy(TrophyId::FriendshipBadge)),
         &mut ship2,
     );
-    let at2 = IVec2::new(W as i32 - view2.size().x - 70, 120);
+    let at2 = IVec2::new(W as i32 - view.size().x - 20, 330);
     scene.alpha_over(&ship2, at2);
     let floor = IVec2::new(at2.x + 120, H as i32 - TASKBAR);
     let idle = AnimKey::looping(AnimState::Idle, Direction::SW);
@@ -99,8 +101,23 @@ fn main() {
         "{}_zoom.png",
         out.file_stem().and_then(|s| s.to_str()).unwrap_or("ship")
     ));
-    save_png(&ship.scaled(2), &zoom_path);
+    let middle = IRect::new(230, 0, 670, view.size().y);
+    let mut zoom = Canvas::new(middle.width() as u32 * 2 + 20, middle.height() as u32);
+    zoom.alpha_over(&crop(&scene, middle.offset(at)), IVec2::ZERO);
+    let right = IVec2::new(middle.width() + 20, 0);
+    zoom.alpha_over(&crop(&scene, middle.offset(at2)), right);
+    save_png(&zoom.scaled(2), &zoom_path);
     println!("wrote {} and {}", out.display(), zoom_path.display());
+}
+
+fn crop(c: &Canvas, r: IRect) -> Canvas {
+    let mut out = Canvas::new(r.width() as u32, r.height() as u32);
+    for y in 0..r.height() {
+        for x in 0..r.width() {
+            out.put(x, y, c.pixel(r.left + x, r.top + y));
+        }
+    }
+    out
 }
 
 /// A mock desktop: a dusky gradient wallpaper and a taskbar.

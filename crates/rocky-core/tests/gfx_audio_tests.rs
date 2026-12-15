@@ -3,12 +3,15 @@
 
 use std::sync::OnceLock;
 
-use rocky_core::anim::{AnimKey, AnimState, Direction, Sound, TILE_PX, head_anchor};
+use rocky_core::anim::{
+    AnimKey, AnimState, Direction, FOOT_BOTTOM_PAD_1X, HEAD_TOP_PAD_1X, Sound, TILE_PX,
+    ZIP_GRIP_ROW_1X, head_anchor,
+};
 use rocky_core::assets;
 use rocky_core::audio::{self, MAX_VOICES, Mixer, WavError, parse_wav_pcm};
 use rocky_core::geom::{IRect, IVec2};
 use rocky_core::gfx::bubble::{
-    self, BubbleLayout, ROCKY_BODY_SPAN_1X, Tail, place_bubble, render_bubble,
+    self, BubbleLayout, ROCKY_BODY_SPAN_1X, Tail, place_bubble, place_bubble_over, render_bubble,
 };
 use rocky_core::gfx::panel::{self, HitTarget, PanelView};
 use rocky_core::gfx::props_view::{self, LADDER_W_1X, render_prop, zipline_point};
@@ -214,7 +217,7 @@ fn drain(m: &mut Mixer, block: usize) -> (Vec<i16>, usize) {
 }
 
 // ======================================================================================
-// Sprites: decoding all 10 sheets (162 frames)
+// Sprites: decoding all 12 sheets (178 frames)
 // ======================================================================================
 
 #[test]
@@ -233,6 +236,8 @@ fn sprites_frame_counts_match_every_sheet() {
         (AnimState::Greeting, 12),
         (AnimState::Thinking, 10),
         (AnimState::Dragged, 8),
+        (AnimState::Climb, 8),
+        (AnimState::Zip, 8),
     ];
     for (state, n) in strips {
         assert_eq!(s.frame_count(state), n, "{state:?}");
@@ -241,9 +246,10 @@ fn sprites_frame_counts_match_every_sheet() {
 }
 
 #[test]
-fn sprites_total_is_162_frames() {
-    assert_eq!(sprites().total_frames(), 4 * 8 + 4 * 10 + 6 * 12 + 10 + 8);
-    assert_eq!(sprites().total_frames(), 162);
+fn sprites_total_is_178_drawn_frames_and_8_mirrored_ones() {
+    let drawn = 4 * 8 + 4 * 10 + 6 * 12 + 10 + 3 * 8;
+    assert_eq!(drawn, 178);
+    assert_eq!(sprites().total_frames(), drawn + 8, "Zip going left");
 }
 
 #[test]
@@ -275,17 +281,20 @@ fn sprites_golden_sums_match_an_independent_pil_decode() {
     // (ink pixels, sum of premultiplied B, sum of A) per sheet, computed with Pillow from
     // assets/sprites/*.png using round(c * a / 255).
     let golden = [
-        (AnimState::Idle, 66_696, 3_092_250, 15_003_209),
-        (AnimState::Run, 83_230, 3_843_196, 18_679_345),
-        (AnimState::Happy, 20_529, 737_189, 4_232_666),
-        (AnimState::Excited, 24_407, 971_490, 5_224_236),
-        (AnimState::Curious, 24_074, 1_051_121, 5_133_123),
-        (AnimState::Sad, 24_864, 1_177_531, 5_586_029),
-        (AnimState::Sleep, 18_288, 908_396, 4_128_767),
-        (AnimState::Greeting, 22_399, 864_778, 4_716_492),
-        (AnimState::Thinking, 17_557, 714_974, 3_677_977),
-        (AnimState::Dragged, 12_403, 671_256, 3_162_765),
+        (AnimState::Idle, 61_972, 3_341_514, 15_510_876),
+        (AnimState::Run, 79_138, 4_339_996, 19_822_284),
+        (AnimState::Happy, 27_679, 1_479_409, 6_953_639),
+        (AnimState::Excited, 27_094, 1_420_210, 6_806_423),
+        (AnimState::Curious, 22_240, 1_199_367, 5_573_847),
+        (AnimState::Sad, 23_339, 1_318_043, 5_842_814),
+        (AnimState::Sleep, 16_913, 966_331, 4_232_444),
+        (AnimState::Greeting, 25_602, 1_325_978, 6_426_853),
+        (AnimState::Thinking, 18_920, 976_796, 4_731_280),
+        (AnimState::Dragged, 14_653, 817_819, 3_736_515),
+        (AnimState::Climb, 16_455, 969_939, 4_196_025),
+        (AnimState::Zip, 16_666, 896_680, 4_249_830),
     ];
+    assert_eq!(golden.map(|g| g.0), AnimState::WITH_SHEET);
     for (state, ink, sum_b, sum_a) in golden {
         let (b, a, n) = frame_stats(&all_frames(state));
         assert_eq!((n, b, a), (ink, sum_b, sum_a), "{state:?}");
@@ -294,11 +303,11 @@ fn sprites_golden_sums_match_an_independent_pil_decode() {
 
 #[test]
 fn sprites_semi_transparent_pixel_is_premultiplied_exactly() {
-    // idle.png NE frame 0, pixel (52, 59) is rgba(32, 22, 20, 76) (checked with Pillow).
+    // idle.png NE frame 0, pixel (48, 82) is rgba(32, 22, 20, 76) (checked with Pillow).
     let f = sprites().frame(AnimKey::looping(AnimState::Idle, Direction::NE), 0);
-    let i = (59 * 96 + 52) * 4;
+    let i = (82 * 96 + 48) * 4;
     assert_eq!(&f.px[i..i + 4], &[6, 7, 10, 76]);
-    let j = (25 * 96 + 50) * 4;
+    let j = (40 * 96 + 48) * 4;
     assert_eq!(&f.px[j..j + 4], &[20, 22, 32, 255]);
 }
 
@@ -347,23 +356,102 @@ fn sprites_is_finished_only_for_one_shots_after_the_last_frame() {
 }
 
 #[test]
-fn sprites_physics_poses_map_onto_existing_frames() {
+fn sprites_climb_and_zip_have_their_own_frames_and_fall_borrows_dragged() {
     let s = sprites();
-    assert_eq!(s.source_state(AnimState::Climb), AnimState::Run);
-    assert_eq!(s.source_state(AnimState::Zip), AnimState::Dragged);
+    assert_eq!(s.source_state(AnimState::Climb), AnimState::Climb);
+    assert_eq!(s.source_state(AnimState::Zip), AnimState::Zip);
     assert_eq!(s.source_state(AnimState::Fall), AnimState::Dragged);
-    for d in Direction::ALL {
-        assert_eq!(
-            s.frame(AnimKey::looping(AnimState::Climb, d), 4),
-            s.frame(AnimKey::looping(AnimState::Run, d), 4),
-            "climb keeps its direction"
-        );
-    }
-    assert_eq!(s.frame_count(AnimState::Zip), 8);
+    let climb = |d| s.frame(AnimKey::looping(AnimState::Climb, d), 4);
+    assert_eq!(climb(Direction::NE), climb(Direction::NW));
+    assert_ne!(
+        climb(Direction::NE),
+        s.frame(AnimKey::looping(AnimState::Run, Direction::NE), 4)
+    );
     assert_eq!(
         s.frame(AnimKey::looping(AnimState::Fall, Direction::NE), 2),
         s.frame(AnimKey::looping(AnimState::Dragged, Direction::SE), 2)
     );
+}
+
+#[test]
+fn sprites_zip_is_mirrored_to_the_left_and_grips_the_cable_at_row_19() {
+    let s = sprites();
+    let zip = |d, i| s.frame(AnimKey::looping(AnimState::Zip, d), i);
+    for i in 0..8 {
+        let right = zip(Direction::SE, i);
+        let left = zip(Direction::SW, i);
+        assert_eq!(zip(Direction::NE, i), right);
+        assert_eq!(zip(Direction::NW, i), left);
+        assert_ne!(left, right, "frame {i} leans into the slope");
+        assert_eq!(&left.mirrored(), right);
+        for y in 0..96 {
+            for x in 0..96 {
+                assert_eq!(left.alpha(x, y), right.alpha(95 - x, y));
+            }
+        }
+        // His claws close around the cable, which crosses the middle column at the grip
+        // row and falls to the right: the uphill claw is higher than the downhill one.
+        for (f, uphill) in [(right, 0..48), (left, 48..96)] {
+            let top = |xs: std::ops::Range<i32>| {
+                (0..96).find(|&y| xs.clone().any(|x| f.alpha(x, y) != 0))
+            };
+            let up = top(uphill.clone()).unwrap();
+            let down = top(if uphill.start == 0 { 48..96 } else { 0..48 }).unwrap();
+            let grip = ZIP_GRIP_ROW_1X;
+            assert!(up < down, "frame {i}: {up} above {down}");
+            assert!((grip - 12..grip + 6).contains(&up), "frame {i}: {up}");
+        }
+    }
+}
+
+#[test]
+fn sprites_stand_on_the_floor_line_and_idle_tops_out_at_the_head_pad() {
+    let s = sprites();
+    let rows = |f: &Frame| {
+        let ink: Vec<i32> = (0..96)
+            .filter(|&y| (0..96).any(|x| f.alpha(x, y) != 0))
+            .collect();
+        (ink[0], *ink.last().unwrap())
+    };
+    for dir in Direction::ALL {
+        for i in 0..8 {
+            let (top, bottom) = rows(s.frame(AnimKey::looping(AnimState::Idle, dir), i));
+            assert!(
+                (HEAD_TOP_PAD_1X..=HEAD_TOP_PAD_1X + 3).contains(&top),
+                "{dir:?} {i}: breathing at {top}"
+            );
+            assert_eq!(bottom, 95 - FOOT_BOTTOM_PAD_1X, "{dir:?} {i}");
+        }
+    }
+}
+
+#[test]
+fn sprites_never_reach_higher_than_the_room_a_bubble_leaves() {
+    for state in AnimState::WITH_SHEET {
+        let highest = all_frames(state)
+            .iter()
+            .filter_map(|f| (0..96).find(|&y| (0..96).any(|x| f.alpha(x, y) != 0)))
+            .min()
+            .unwrap();
+        let room = HEAD_TOP_PAD_1X - state.reach_1x();
+        assert!(highest >= room, "{state:?}: {highest} is above {room}");
+        if state.reach_1x() > 0 {
+            assert_eq!(highest, room, "{state:?}: the bubble floats");
+        }
+    }
+}
+
+#[test]
+fn sprites_climb_claws_reach_the_ladder_rails() {
+    // Every frame holds on to both rails: ink on the rail columns well above the feet.
+    let s = sprites();
+    let rail = props_view::RAIL_OFFSET_1X;
+    for i in 0..8 {
+        let f = s.frame(AnimKey::looping(AnimState::Climb, Direction::NE), i);
+        for x in [48 - rail, 47 + rail] {
+            assert!((10..60).any(|y| f.alpha(x, y) != 0), "frame {i} column {x}");
+        }
+    }
 }
 
 #[test]
@@ -384,7 +472,7 @@ fn sprites_missing_or_corrupt_sheets_fall_back_to_idle() {
         s.frame(AnimKey::looping(AnimState::Idle, Direction::NW), 3),
         "the Idle fallback keeps the direction"
     );
-    assert_eq!(s.total_frames(), 162 - 24);
+    assert_eq!(s.total_frames(), 186 - 24);
 }
 
 #[test]
@@ -398,8 +486,8 @@ fn sprites_with_no_sheets_never_panic() {
         }
         assert_eq!(s.frame_count(state), 1);
     }
-    // A sheet for Zip's target is missing, so Zip falls through to Idle (also missing).
-    assert_eq!(s.source_state(AnimState::Zip), AnimState::Idle);
+    // Fall's Dragged is missing too, so it falls through to Idle (also missing).
+    assert_eq!(s.source_state(AnimState::Fall), AnimState::Idle);
 }
 
 #[test]
@@ -1075,7 +1163,7 @@ fn place_bubble_slides_the_tail_along_the_body_at_screen_edges() {
 #[test]
 fn place_bubble_flips_below_rocky_near_the_top_of_the_screen() {
     let work = IRect::new(0, 0, 1920, 1032);
-    let foot = IVec2::new(600, 150);
+    let foot = IVec2::new(600, 110);
     let anchor = head_anchor(foot, 2);
     let p = place_bubble("Wheee! Rocky is up high on the zipline!", 2, anchor, work);
     assert!(p.tail_up);
@@ -1087,6 +1175,22 @@ fn place_bubble_flips_below_rocky_near_the_top_of_the_screen() {
     assert!(work.contains_rect(&p.rect));
     let tip_px = p.image.canvas.pixel(p.image.tail_tip.x, 0);
     assert_eq!(tip_px, premul(bubble::BORDER));
+}
+
+#[test]
+fn place_bubble_over_raised_claws_still_flips_below_his_feet() {
+    let work = IRect::new(0, 0, 1920, 1032);
+    let foot = IVec2::new(600, 180);
+    let anchor = head_anchor(foot, 2) - IVec2::new(0, AnimState::Zip.reach_1x() * 2);
+    let p = place_bubble_over("Wheee!", 2, anchor, foot.y - anchor.y, work);
+    assert!(p.tail_up);
+    assert_eq!((p.rect.top_left() + p.image.tail_tip).y, foot.y + 4);
+    // Away from the top it is the same as ever.
+    let low = IVec2::new(600, 700);
+    assert_eq!(
+        place_bubble_over("Wheee!", 2, low, 300, work),
+        place_bubble("Wheee!", 2, low, work)
+    );
 }
 
 #[test]
@@ -1464,7 +1568,8 @@ fn panel_screen_rect_goes_below_rocky_near_the_top() {
     let work = IRect::new(0, 0, 1920, 1032);
     let anchor = IVec2::new(800, 60);
     let r = v.screen_rect(anchor, work);
-    assert!(r.top > anchor.y + 100, "below Rocky, not over him: {r:?}");
+    let feet = anchor.y + ROCKY_BODY_SPAN_1X * 2;
+    assert!(r.top > feet, "below Rocky, not over him: {r:?}");
 }
 
 #[test]

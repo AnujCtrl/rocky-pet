@@ -246,12 +246,25 @@ pub struct PlacedBubble {
 /// * With no room above (Rocky near the top of the screen), it flips below him: tail up,
 ///   pointing at his feet ([`ROCKY_BODY_SPAN_1X`] below the head anchor).
 pub fn place_bubble(text: &str, scale: u32, anchor: IVec2, work: IRect) -> PlacedBubble {
+    let span = ROCKY_BODY_SPAN_1X * scale.max(1) as i32;
+    place_bubble_over(text, scale, anchor, span, work)
+}
+
+/// [`place_bubble`] for an anchor higher than his head (because he raises his claws): his
+/// feet are `span` px below it, and that is where a flipped bubble goes.
+pub fn place_bubble_over(
+    text: &str,
+    scale: u32,
+    anchor: IVec2,
+    span: i32,
+    work: IRect,
+) -> PlacedBubble {
     let layout = BubbleLayout::new(text, scale);
     let s = layout.scale as i32;
     let size = layout.canvas_size();
 
     let down_top = anchor.y - layout.tail_tip(layout.centered_tail(false)).y;
-    let feet = IVec2::new(anchor.x, anchor.y + (ROCKY_BODY_SPAN_1X + FLIP_GAP_1X) * s);
+    let feet = IVec2::new(anchor.x, anchor.y + span + FLIP_GAP_1X * s);
     let room_above = down_top - work.top;
     let room_below = work.bottom - (feet.y + size.y);
     let up = room_above < 0 && room_below > room_above;
@@ -297,7 +310,7 @@ mod tests {
 
     #[test]
     fn body_span_is_head_to_feet() {
-        assert_eq!(ROCKY_BODY_SPAN_1X, 64);
+        assert_eq!(ROCKY_BODY_SPAN_1X, 44);
     }
 
     #[test]

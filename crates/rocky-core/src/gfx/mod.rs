@@ -7,7 +7,7 @@
 //!
 //! | Module | Draws |
 //! |---|---|
-//! | [`sprites`] | Rocky: 162 decoded 1x frames, N x nearest blit, drop-hover glow |
+//! | [`sprites`] | Rocky: 186 decoded 1x frames, N x nearest blit, drop-hover glow |
 //! | [`raster`] | the [`Canvas`] and pixel-art primitives |
 //! | [`text`] | measuring, wrapping and drawing Noto Sans text |
 //! | [`bubble`] | the speech bubble (with tail placement and flipping) |
@@ -26,7 +26,7 @@ pub mod sprites;
 pub mod text;
 
 pub use activity_view::{render_activity, render_carried_item};
-pub use bubble::{BubbleImage, PlacedBubble, place_bubble, render_bubble};
+pub use bubble::{BubbleImage, PlacedBubble, place_bubble, place_bubble_over, render_bubble};
 pub use panel::{HitTarget, PanelView};
 pub use props_view::render_prop;
 pub use raster::Canvas;

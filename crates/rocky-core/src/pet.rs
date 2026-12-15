@@ -349,6 +349,9 @@ impl Panel {
 struct Bubble {
     text: String,
     anchor: IVec2,
+    /// How far above his head it floats (1x px): it makes room for raised claws, and does
+    /// not bob up and down with them.
+    lift: i32,
     /// Time left before the core hides it; `None` = until replaced or hidden.
     ms_left: Option<u32>,
 }
@@ -845,11 +848,12 @@ impl<B: PetBody> Pet<B> {
         self.play(Sound::Greeting, 1.0, out);
     }
 
-    fn render(&self) -> Output {
-        let (foot, body_anim) = self.body.pose();
+    /// What Rocky looks like right now.
+    fn shown(&self) -> AnimKey {
+        let (_, body_anim) = self.body.pose();
         let dir = body_anim.dir;
         let looping = |s| AnimKey::looping(s, dir);
-        let anim = match self.brain.state() {
+        match self.brain.state() {
             BrainState::Intro | BrainState::Greeting => looping(AnimState::Greeting),
             BrainState::Asking | BrainState::Thinking => looping(AnimState::Thinking),
             BrainState::Sleeping => looping(AnimState::Sleep),
@@ -867,10 +871,14 @@ impl<B: PetBody> Pet<B> {
             | BrainState::Idle
             | BrainState::Stunt
             | BrainState::Hidden => body_anim,
-        };
+        }
+    }
+
+    fn render(&self) -> Output {
+        let (foot, _) = self.body.pose();
         Output::MoveAndRender {
             pos: foot.round(),
-            anim,
+            anim: self.shown(),
             visible: self.is_visible() && !self.director.hides_rocky(),
         }
     }
@@ -1470,7 +1478,7 @@ impl<B: PetBody> Pet<B> {
                 .iter()
                 .map(|c| ChipItem::new(c.clone(), ""))
                 .collect(),
-            anchor: self.head(),
+            anchor: self.above_head(0),
         };
         self.open_panel(model, Panel::Question(presented), out);
         let gain = if user_initiated {
@@ -1497,7 +1505,7 @@ impl<B: PetBody> Pet<B> {
                     ChipItem::new(g.name.clone(), g.description.clone())
                 })
                 .collect(),
-            anchor: self.head(),
+            anchor: self.above_head(0),
         };
         self.open_panel(model, Panel::Gifts(gifts), out);
         self.play(Sound::Curious, 1.0, out);
@@ -2256,14 +2264,19 @@ impl<B: PetBody> Pet<B> {
 
     // ------------------------------------------------------------ outputs ------------
 
-    fn head(&self) -> IVec2 {
+    /// `lift` 1x px above the head of a standing Rocky (or wherever his voice comes from).
+    fn above_head(&self, lift: i32) -> IVec2 {
         if let Some(at) = self.director.speaks_from() {
             return at.round();
         }
         let (foot, _) = self.body.pose();
         let scale = self.body.scale().max(1);
-        let lift = self.director.bubble_lift() * scale as i32;
-        head_anchor(foot.round(), scale) - IVec2::new(0, lift)
+        head_anchor(foot.round(), scale) - IVec2::new(0, lift * scale as i32)
+    }
+
+    /// How far his pose, and whatever he holds up, reaches above his head (1x px).
+    fn lift(&self) -> i32 {
+        self.shown().state.reach_1x() + self.director.bubble_lift()
     }
 
     fn show_bubble(&mut self, text: impl Into<String>, ms: Option<u32>, out: &mut Vec<Output>) {
@@ -2271,7 +2284,8 @@ impl<B: PetBody> Pet<B> {
             return;
         }
         let text = text.into();
-        let anchor = self.head();
+        let lift = self.lift();
+        let anchor = self.above_head(lift);
         out.push(Output::ShowBubble {
             text: text.clone(),
             anchor,
@@ -2279,6 +2293,7 @@ impl<B: PetBody> Pet<B> {
         self.bubble = Some(Bubble {
             text,
             anchor,
+            lift,
             ms_left: ms,
         });
     }
@@ -2296,10 +2311,14 @@ impl<B: PetBody> Pet<B> {
     }
 
     fn tick_bubble(&mut self, dt_ms: u32, out: &mut Vec<Output>) {
-        let head = self.head();
+        let Some(lift) = self.bubble.as_ref().map(|b| b.lift.max(self.lift())) else {
+            return;
+        };
+        let head = self.above_head(lift);
         let Some(bubble) = &mut self.bubble else {
             return;
         };
+        bubble.lift = lift;
         if let Some(ms) = bubble.ms_left {
             let left = ms.saturating_sub(dt_ms);
             if left == 0 {

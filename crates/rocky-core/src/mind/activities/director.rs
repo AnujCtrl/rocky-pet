@@ -12,7 +12,7 @@ use std::ops::RangeInclusive;
 
 use fastrand::Rng;
 
-use super::acts::{Act, Beat, RAISED_CLAW_1X};
+use super::acts::{Act, Beat, HELD_UP_1X};
 use super::sim::{DOMINO_GAP_1X, DominoChain};
 use super::{
     ActivityKind, ActivityPhase, ActivityProp, ActivityScene, BRISK_STOW_MS, Bell,
@@ -354,12 +354,16 @@ impl Run {
 pub(super) fn claw_offset(look: AnimState, dir: Direction) -> Vec2 {
     let side = if dir.faces_right() { 1.0 } else { -1.0 };
     match look {
-        AnimState::Run | AnimState::Idle => Vec2::new(27.0 * side, -38.0),
+        // All of his legs walk: it rides on his front shoulder.
+        AnimState::Run | AnimState::Idle => Vec2::new(24.0 * side, -38.0),
         AnimState::Climb => Vec2::new(24.0 * side, -44.0),
-        AnimState::Excited => Vec2::new(14.0, -70.0),
-        AnimState::Greeting => Vec2::new(26.0, -56.0),
-        AnimState::Dragged | AnimState::Fall | AnimState::Zip => Vec2::new(18.0, -14.0),
-        AnimState::Happy => Vec2::new(10.0, -40.0),
+        AnimState::Excited => Vec2::new(16.0, -74.0),
+        AnimState::Greeting => Vec2::new(22.0, -60.0),
+        AnimState::Dragged | AnimState::Fall => Vec2::new(18.0, -14.0),
+        // The only sheet that is mirrored to face left.
+        AnimState::Zip => Vec2::new(16.0 * side, -14.0),
+        // Between the claws he claps over his head.
+        AnimState::Happy => Vec2::new(0.0, -62.0),
         AnimState::Curious | AnimState::Thinking | AnimState::Sad | AnimState::Sleep => {
             Vec2::new(24.0, -24.0)
         }
@@ -1140,14 +1144,18 @@ impl Director {
         self.run.as_ref()?.act.speaks_from()
     }
 
-    /// How much higher than usual his speech bubble has to be (1x px), because he holds
-    /// something up over his head.
+    /// How much higher than his raised claws his speech bubble has to be (1x px), because he
+    /// holds something up over his head.
     pub fn bubble_lift(&self) -> i32 {
-        let raised = self
-            .run
-            .as_ref()
-            .is_some_and(|r| r.carried.is_some() && r.look == Some(AnimState::Excited));
-        if raised { RAISED_CLAW_1X as i32 } else { 0 }
+        let raised = self.run.as_ref().is_some_and(|r| {
+            let raises = matches!(
+                r.look,
+                Some(AnimState::Excited | AnimState::Happy | AnimState::Greeting)
+            );
+            r.carried.is_some() && raises
+        });
+        let act = self.run.as_ref().map_or(0, |r| r.act.reach_1x());
+        if raised { HELD_UP_1X } else { act }
     }
 
     /// Everything on stage, or `None` for an empty one. `s` must hold Rocky's final position

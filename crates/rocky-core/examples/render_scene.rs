@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use rocky_core::anim::{AnimKey, AnimState, Direction, head_anchor, sprite_rect};
 use rocky_core::geom::{IRect, IVec2};
-use rocky_core::gfx::bubble::{place_bubble, render_bubble};
+use rocky_core::gfx::bubble::{place_bubble, place_bubble_over, render_bubble};
 use rocky_core::gfx::panel::{HitTarget, PanelView};
 use rocky_core::gfx::props_view::{render_prop, zipline_point};
 use rocky_core::gfx::raster::{Canvas, unpremul};
@@ -60,7 +60,7 @@ fn main() {
     let bubble = place_bubble(
         "Hello! I am Rocky! You are friend? Fist my bump!",
         s,
-        head_anchor(foot, s),
+        head_anchor(foot, s) - IVec2::new(0, AnimState::Greeting.reach_1x() * s as i32),
         work,
     );
     scene.alpha_over(&bubble.image.canvas, bubble.rect.top_left());
@@ -168,7 +168,7 @@ fn main() {
     scene.alpha_over(&zc, zr.top_left());
     parts.push(("zipline", zc));
     let (hx, hy) = zipline_point(from, to, sag, 0.25);
-    // Hands on the cable: the top of his head sits just under it.
+    // Claws on the cable, 64 px (1x) above his feet.
     let hang = IVec2::new(hx as i32, hy as i32 + 128);
     draw_rocky(
         &mut scene,
@@ -179,10 +179,12 @@ fn main() {
         s,
         false,
     );
-    let flipped = place_bubble(
+    let claws = head_anchor(hang, s) - IVec2::new(0, AnimState::Zip.reach_1x() * s as i32);
+    let flipped = place_bubble_over(
         "Wheee! Rocky goes zoom on Xenonite line! Amaze amaze amaze!",
         s,
-        head_anchor(hang, s),
+        claws,
+        hang.y - claws.y,
         work,
     );
     println!("zipline bubble flipped below Rocky: {}", flipped.tail_up);
@@ -204,7 +206,7 @@ fn main() {
     let edge = place_bubble(
         "Good good good! Up up up!",
         s,
-        head_anchor(climber, s),
+        head_anchor(climber, s) - IVec2::new(0, AnimState::Climb.reach_1x() * s as i32),
         work,
     );
     scene.alpha_over(&edge.image.canvas, edge.rect.top_left());

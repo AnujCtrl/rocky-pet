@@ -30,7 +30,10 @@ pub const AMBER_HOT: Rgba = [0xFF, 0xEC, 0xAA, 0xFF];
 pub const AMBER_HALO: Rgba = [0xFF, 0xB4, 0x3C, 0x46];
 
 /// Ladder width in 1x units (rails, rungs, outline and halo).
-pub const LADDER_W_1X: i32 = 20;
+pub const LADDER_W_1X: i32 = 2 * (RAIL_OFFSET_1X + 4);
+/// The middle of each two-pixel rail is this far from the ladder's centre, 1x: right where
+/// the claws of the climbing Rocky grip.
+pub const RAIL_OFFSET_1X: i32 = 9;
 /// Rung spacing in 1x units (16 px at 2x: one of Rocky's climbing steps).
 pub const RUNG_SPACING_1X: i32 = 8;
 /// Room above the rails for the build sparkle, 1x.
@@ -107,7 +110,8 @@ fn render_ladder(x: i32, bottom_y: i32, top_y: i32, progress: f32, s: u32) -> (C
 
     let mut rails = Mask::new(w as u32, h as u32);
     let mut rungs = Mask::new(w as u32, h as u32);
-    let (left_rail, right_rail) = (3..5, 15..17);
+    let rail = |centre: i32| centre - 1..centre + 1;
+    let (left_rail, right_rail) = (rail(w / 2 - RAIL_OFFSET_1X), rail(w / 2 + RAIL_OFFSET_1X));
     for y in rails_top..h {
         rails.fill_span(y, left_rail.start, left_rail.end);
         rails.fill_span(y, right_rail.start, right_rail.end);

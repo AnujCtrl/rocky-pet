@@ -16,7 +16,9 @@ use std::ops::RangeInclusive;
 
 use fastrand::Rng;
 
-use crate::anim::{Direction, FOOT_BOTTOM_PAD_1X, HEAD_TOP_PAD_1X, RUN_FPS, TILE_PX};
+use crate::anim::{
+    Direction, FOOT_BOTTOM_PAD_1X, HEAD_TOP_PAD_1X, RUN_FPS, TILE_PX, ZIP_GRIP_ROW_1X,
+};
 use crate::geom::{IRect, Monitor, Vec2, nearest_monitor_index};
 
 // --------------------------------------------------------------------------------------
@@ -47,8 +49,10 @@ pub const fn substeps(ms: u32) -> u32 {
 /// engine.py `MARGIN` (64 px at its 2x sprites): the foot anchor stays this far inside the
 /// sides of the work area, and it is the half-width used for walls.
 pub const MARGIN_1X: f32 = 32.0;
-/// From the foot anchor up to the top of Rocky's head (96 - 13 - 19 = 64).
+/// From the foot anchor up to the top of Rocky's head (96 - 13 - 39 = 44).
 pub const HEAD_ROOM_1X: f32 = (TILE_PX as i32 - FOOT_BOTTOM_PAD_1X - HEAD_TOP_PAD_1X) as f32;
+/// From the foot anchor up to the cable he hangs from (96 - 13 - 19 = 64).
+pub const ZIP_HANG_1X: f32 = (TILE_PX as i32 - FOOT_BOTTOM_PAD_1X - ZIP_GRIP_ROW_1X) as f32;
 /// Free Roam's top edge for the foot anchor: engine.py kept the sprite's *centre* `MARGIN`
 /// below the top, and the centre is 48 - 13 = 35 px above the feet.
 pub const ROAM_TOP_1X: f32 = MARGIN_1X + (TILE_PX as i32 / 2 - FOOT_BOTTOM_PAD_1X) as f32;
@@ -792,7 +796,8 @@ mod tests {
 
     #[test]
     fn sizes_follow_the_sprite_contract() {
-        assert_eq!(HEAD_ROOM_1X, 64.0);
+        assert_eq!(HEAD_ROOM_1X, 44.0);
+        assert_eq!(ZIP_HANG_1X, 64.0);
         assert_eq!(ROAM_TOP_1X, 67.0);
         assert_eq!(FOOTSTEP_SUBSTEPS, 100);
         assert_eq!(substeps(1_000), PHYSICS_HZ);
@@ -985,9 +990,9 @@ mod tests {
     #[test]
     fn the_top_of_the_screen_bounces_him_down() {
         let w = World::new(&[hd()]);
-        let (mut p, mut v) = (Vec2::new(500.0, 130.0), Vec2::new(0.0, -2000.0));
+        let (mut p, mut v) = (Vec2::new(500.0, 90.0), Vec2::new(0.0, -2000.0));
         air_substep(&w, &mut p, &mut v, 2.0);
-        assert_eq!(p.y, 128.0, "head at y = 0");
+        assert_eq!(p.y, 88.0, "head at y = 0");
         assert!(v.y > 0.0 && v.y < 2000.0 * CEILING_RESTITUTION);
     }
 

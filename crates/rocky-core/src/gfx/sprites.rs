@@ -1,17 +1,17 @@
 //! Sprite sheets -> 1x premultiplied BGRA frames. **Owned by W3.**
 //!
-//! Port of `src/rocky_pet/sprites.py`: decode the 10 embedded sheets with `png`, slice the
-//! 4-row directional sheets (`idle`, `run`: one row per [`Direction`]) and the front-facing
-//! ones (an `N x 1` strip, or a 3x3 grid), premultiply, skip blank cells, fall back to Idle
-//! for states without frames, and map `Climb` / `Zip` / `Fall` onto existing frames.
-//! Frames stay at 1x (`96 x 96`, about 6 MB for all 162); scaling happens at blit time.
+//! Port of `src/rocky_pet/sprites.py`: decode the 12 embedded sheets with `png`, slice the
+//! 4-row directional sheets (`idle`, `run`: one row per [`Direction`]) and the single strips
+//! (`N x 1`, or a 3x3 grid), premultiply, skip blank cells, and fall back to Idle for states
+//! without frames. Frames stay at 1x (`96 x 96`, about 7 MB for all 186); scaling happens
+//! at blit time.
 //!
-//! Pose mapping for the physics states (see [`Sprites::source_state`]):
+//! The physics states (see [`Sprites::source_state`]):
 //!
 //! | State | Shows | Why |
 //! |---|---|---|
-//! | `Climb` | `Run`, in the key's direction | the walk cycle facing NE/NW reads as climbing |
-//! | `Zip` | `Dragged` | hanging from the cable, legs dangling |
+//! | `Climb` | `climb.png`, whatever the direction | he climbs with his back to the viewer |
+//! | `Zip` | `zip.png`, mirrored when facing left | it is drawn for a cable that falls to the right |
 //! | `Fall` | `Dragged` | the same flailing pose as being carried |
 
 use crate::anim::{AnimKey, AnimState, Direction, FOOT_BOTTOM_PAD_1X, TILE_PX};
@@ -39,6 +39,18 @@ impl Frame {
     /// True when every pixel is fully transparent.
     pub fn is_blank(&self) -> bool {
         self.px.chunks_exact(4).all(|p| p[3] == 0)
+    }
+
+    /// The frame flipped left to right.
+    pub fn mirrored(&self) -> Self {
+        let row = (self.w as usize * 4).max(4);
+        let mut px = Vec::with_capacity(self.px.len());
+        for line in self.px.chunks_exact(row) {
+            for p in line.chunks_exact(4).rev() {
+                px.extend_from_slice(p);
+            }
+        }
+        Self { px, ..*self }
     }
 
     /// The frame as a [`Canvas`] (same bytes).
@@ -188,8 +200,8 @@ fn cut_tile(sheet: &Frame, layout: SheetLayout, col: u32, row: u32) -> Frame {
     Frame { w: t, h: t, px }
 }
 
-/// The frames of one sheet state: one list per direction (front-facing sheets use the
-/// same list for all four).
+/// The frames of one sheet state: one list per direction (single-strip sheets use the same
+/// list for all four, `Zip` one per side).
 #[derive(Clone, Debug, Default)]
 struct Clip {
     rows: [Vec<usize>; 4],
@@ -222,7 +234,7 @@ pub struct Sprites {
 }
 
 impl Sprites {
-    /// Decode every embedded sheet (`assets::sprite_bytes`). Expected cost ~13 ms.
+    /// Decode every embedded sheet (`assets::sprite_bytes`). Expected cost ~15 ms.
     pub fn load() -> Self {
         Self::load_with(assets::sprite_bytes)
     }
@@ -271,7 +283,20 @@ impl Sprites {
                         }
                     }
                 }
-                clip.rows = [ids.clone(), ids.clone(), ids.clone(), ids];
+                let left = if state == AnimState::Zip {
+                    // The sheet's cable falls to the right; going left it is the mirror.
+                    let first = frames.len();
+                    for &id in &ids {
+                        frames.push(frames[id].mirrored());
+                    }
+                    (first..frames.len()).collect()
+                } else {
+                    ids.clone()
+                };
+                for dir in Direction::ALL {
+                    let row = if dir.faces_right() { &ids } else { &left };
+                    clip.rows[dir.row()].clone_from(row);
+                }
             }
         }
         Self {
@@ -281,12 +306,11 @@ impl Sprites {
         }
     }
 
-    /// The sheet state whose frames `state` shows: physics poses map onto other sheets
-    /// (`Climb` -> `Run`, `Zip`/`Fall` -> `Dragged`) and anything without frames shows Idle.
+    /// The sheet state whose frames `state` shows: `Fall` has no sheet and shows `Dragged`,
+    /// and anything without frames shows Idle.
     pub fn source_state(&self, state: AnimState) -> AnimState {
         let mapped = match state {
-            AnimState::Climb => AnimState::Run,
-            AnimState::Zip | AnimState::Fall => AnimState::Dragged,
+            AnimState::Fall => AnimState::Dragged,
             s => s,
         };
         if !self.clips[mapped.index()].is_empty() {
@@ -321,12 +345,12 @@ impl Sprites {
         self.frame_count_dir(state, Direction::SE)
     }
 
-    /// Frames loaded for `state` facing `dir` (front-facing sheets ignore `dir`).
+    /// Frames loaded for `state` facing `dir` (single-strip sheets ignore `dir`).
     pub fn frame_count_dir(&self, state: AnimState, dir: Direction) -> u32 {
         (self.frame_ids(state, dir).len() as u32).max(1)
     }
 
-    /// Total frames decoded (162 for the embedded sheets).
+    /// Total frames held (186 for the embedded sheets: 178 drawn, and `Zip`'s 8 mirrored).
     pub fn total_frames(&self) -> usize {
         self.frames.len()
     }

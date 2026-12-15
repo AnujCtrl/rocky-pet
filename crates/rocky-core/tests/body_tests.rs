@@ -903,8 +903,8 @@ fn throw_upwards_rises_then_falls_and_keeps_his_head_on_screen() {
     let top = frames.iter().map(|f| f.pos.y).fold(f32::MAX, f32::min);
     assert!(top < release.y - 50.0, "he flew up (top {top})");
     assert!(
-        top >= 128.0,
-        "head (64 px x2 above the feet) stays below y=0: {top}"
+        top >= 88.0,
+        "head (44 px x2 above the feet) stays below y=0: {top}"
     );
     assert!(frames.iter().flat_map(|f| f.events.iter()).any(landed));
     assert_eq!(pos(&b).y, FLOOR);
@@ -1135,7 +1135,7 @@ fn stunt_full_lifecycle() {
     );
     assert!(sag > 0.0);
     for f in &zips {
-        // Hanging under the cable: head (64 px x2 above the feet) at the cable.
+        // Hanging under the cable: his claws (64 px x2 above the feet) at the cable.
         let u = (f.pos.x - from.x as f32) / (to.x - from.x) as f32;
         assert!((-1e-3..=1.0 + 1e-3).contains(&u));
         let cable_y = from.y as f32 + (to.y - from.y) as f32 * u + 4.0 * sag * u * (1.0 - u);

@@ -116,9 +116,8 @@ fn ship_for(kind: ActivityKind) -> Option<IRect> {
             | ActivityKind::ValetParking
             | ActivityKind::NightWatch
     );
-    let model = Pet::new(Settings::default(), PersistedState::default(), 1).ship_model();
-    let size = ShipView::layout(&model, SCALE).size();
-    open.then(|| IRect::from_xywh(1_000, 470, size.x, size.y))
+    let window = IVec2::new(960, 420);
+    open.then(|| ShipView::new(SCALE).roof_rect_local().offset(window))
 }
 
 /// Play `kind` from start to finish and film every tick of it.
@@ -343,8 +342,11 @@ fn picture(kind: ActivityKind, shot: &Shot, sprites: &Sprites) -> Canvas {
     if let Some(rect) = shot.ship {
         let model = Pet::new(Settings::default(), PersistedState::default(), 1).ship_model();
         let mut hull = Canvas::default();
-        ShipView::layout(&model, SCALE).render(&model, None, &mut hull);
-        c.alpha_over(&hull, to_cell(rect.top_left()));
+        let view = ShipView::new(SCALE);
+        view.render(&model, None, &mut hull);
+        // `rect` is the deck: the window reaches beyond it on every side.
+        let window = rect.top_left() - view.roof_rect_local().top_left();
+        c.alpha_over(&hull, to_cell(window));
     }
     if let Some(prop) = &shot.prop {
         let (art, at) = render_prop(prop, SCALE);

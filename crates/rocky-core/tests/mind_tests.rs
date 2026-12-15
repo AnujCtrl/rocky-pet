@@ -1628,11 +1628,7 @@ fn click_opens_a_question_or_gift_panel_above_rockys_head() {
         pet.handle(Input::RockyClick, &mut out);
         let panel = panels(&out).pop().expect("click opens a panel");
         assert_eq!(pet.brain_state(), BrainState::Asking);
-        assert!(
-            panel.anchor.y < 1032 - 100,
-            "above the head: {:?}",
-            panel.anchor
-        );
+        assert_eq!(panel.anchor.y, 1032 - 88, "right above the head");
         kinds.insert(panel.title.starts_with(lines::GIFT_PANEL_TITLE));
         assert_eq!(pet.body().commands.last(), Some(&BodyCommand::Stop));
     }

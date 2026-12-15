@@ -521,7 +521,7 @@ fn the_carried_item_stays_in_his_claw_while_he_walks() {
         if f.carried().is_some() && f.anim.state == AnimState::Run && scene.hatch.is_none() {
             let d = scene.carried_at - f.foot;
             let side = if f.anim.dir.faces_right() { 1 } else { -1 };
-            assert_eq!((d.x * side, d.y), (27 * SCALE, -38 * SCALE));
+            assert_eq!((d.x * side, d.y), (24 * SCALE, -38 * SCALE));
             walked += 1;
         }
     }
