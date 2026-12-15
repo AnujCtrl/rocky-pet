@@ -75,18 +75,21 @@ pub enum Input {
     /// Windows is shutting down or the shell wants to exit; the core answers with its final
     /// `SaveState`/`SaveSettings` and `Exit`.
     QuitRequested,
-    /// Rocky's ship *Blip-A* (the app window) is on screen at `rect` (screen px): sent after
-    /// the shell showed it for [`Output::ShowShip`], or when the user restored it from the
-    /// tray. Its top edge becomes a hull roof Rocky can stand and walk on.
+    /// Rocky's ship *Blip-A* (the app window) is on screen: sent after the shell showed it
+    /// for [`Output::ShowShip`], or when the user restored it from the tray. `rect` (screen
+    /// px) is not the whole window but the hull under the bronze deck, the window's origin
+    /// plus `gfx::ShipView::roof_rect_local`: its top edge is the deck's surface, which
+    /// Rocky can stand and walk on.
     ShipOpened { rect: IRect },
-    /// The ship window moved or was resized; a Rocky perched on the hull rides along.
+    /// The ship moved or was resized (the same `rect` as in [`Input::ShipOpened`]); a Rocky
+    /// perched on the hull rides along.
     ShipMoved { rect: IRect },
     /// The ship was minimized or closed to the tray (its `[–]` / `[×]` buttons): the hull
     /// roof is gone, so a perched Rocky falls back to the taskbar.
     ShipMinimized,
-    /// A trophy alcove on the ship's shelf was clicked (locked or not).
+    /// A trophy pod of the ship was clicked (locked or not).
     ShipTrophyClicked(TrophyId),
-    /// The ship's `[Call Rocky]` button: Rocky climbs a Xenonite ladder onto the hull (or
+    /// The ship's `[Call]` button: Rocky climbs a Xenonite ladder onto the hull (or
     /// waves if he is already aboard).
     ShipCallRocky,
     /// The cursor rubbed across Rocky (hover-petting) at `cursor`. Send it on every mouse

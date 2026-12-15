@@ -1,20 +1,26 @@
-//! Rocky's ship *Blip-A*: a movable, minimizable layered app window showing rocky-core's
-//! [`ShipView`] (status strip, trophy shelf, action bar).
+//! Rocky's ship *Blip-A*: a movable, minimizable layered app window in the shape of the ship
+//! itself, showing rocky-core's [`ShipView`] (six trophy pods around the hub with bond,
+//! quote and action bar, and two control crystals).
 //!
-//! * `Output::ShowShip` lays the view out at the sprite scale of its monitor, places the
+//! * The window is as big as the hull's picture, but about half of that is empty: the
+//!   corners, the channels between the fins and the gaps between the towers have alpha 0,
+//!   so Windows hands clicks there to whatever is behind the ship. [`ShipView::hit`] agrees
+//!   (no target there).
+//! * `Output::ShowShip` draws the view at the sprite scale of its monitor, places the
 //!   window (the first time above the taskbar, centred over Rocky, see
 //!   [`crate::ship_place`]; after that where it was tucked away), paints it with one
-//!   `UpdateLayeredWindow`, brings it to the front and answers `Input::ShipOpened` with its
-//!   screen rect: the top edge becomes the hull roof Rocky can climb onto.
+//!   `UpdateLayeredWindow`, brings it to the front and answers `Input::ShipOpened` with the
+//!   hull under the bronze deck on screen ([`ShipWin::roof_rect`]): its top edge is the roof
+//!   Rocky can climb onto, so his feet rest on the deck's first row.
 //! * `UpdateShip` repaints an open ship; `HideShip` hides it (idempotent, never answered).
 //! * Mouse: hover highlights a target (repainted only when the target changes, with
-//!   `TrackMouseEvent` for the leave); the title bar drags the window, clamped into the
-//!   work area under the cursor, and every move is an `Input::ShipMoved` (a Rocky perched
-//!   on the roof is moved along at once rather than on the next tick); `[–]`, `[×]`, the
-//!   "Minimize" button, `Esc` and Alt+F4 send `ShipMinimized`; a trophy alcove sends
-//!   `ShipTrophyClicked`, "Call Rocky" `ShipCallRocky`, and Focus / Gift / Settings the
-//!   matching `MenuAction`. Buttons act on release over the same target; right-click opens
-//!   the shared menu.
+//!   `TrackMouseEvent` for the leave); any bare piece of the hull (`ShipHit::TitleBar`)
+//!   drags the window, clamped into the work area under the cursor, and every move is an
+//!   `Input::ShipMoved` (a Rocky perched on the roof is moved along at once rather than on
+//!   the next tick); the crystals `[–]` and `[×]`, the "Min" button, `Esc` and Alt+F4 send
+//!   `ShipMinimized`; a trophy pod sends `ShipTrophyClicked`, "Call" `ShipCallRocky`, and
+//!   Focus / Gift / Set the matching `MenuAction`. Buttons act on release over the same
+//!   target; right-click opens the shared menu.
 //! * `WS_EX_LAYERED | WS_EX_TOOLWINDOW` without `TOPMOST`: clicking it activates it like
 //!   any app window (so `Esc` reaches it), while Rocky and his Xenonite props, which are
 //!   topmost, always stay drawn on top of its roof. Owned by the hidden controller, it never
@@ -50,12 +56,12 @@ pub struct ShipWin {
     pub win: Overlay,
     view: Option<ShipView>,
     model: Option<ShipViewModel>,
-    canvas: Canvas,
+    pub(super) canvas: Canvas,
     /// What the pointer is over, drawn highlighted.
     pub hover: Option<ShipHit>,
     /// A button or trophy held down (it acts on release over the same target).
     pub pressed: Option<ShipHit>,
-    /// Dragging by the title bar: the window-local point that was grabbed.
+    /// Dragging by the hull: the window-local point that was grabbed.
     pub grab: Option<IVec2>,
     tracking_leave: bool,
     /// Where the hull was when it was last tucked away; it re-opens there.
@@ -87,7 +93,7 @@ impl ShipWin {
         self.win.visible
     }
 
-    /// The current layout (after the first `ShowShip`).
+    /// The current view (after the first `ShowShip`).
     pub fn view(&self) -> Option<&ShipView> {
         self.view.as_ref()
     }
@@ -97,14 +103,20 @@ impl ShipWin {
         self.view.as_ref()?.hit(local)
     }
 
-    /// Lay out the current model at `scale` (keeps a layout at the same scale when there is
-    /// no model yet). Returns the canvas size.
-    fn layout(&mut self, scale: u32) -> IVec2 {
-        let model = self.model.clone().unwrap_or_default();
-        let view = ShipView::layout(&model, scale);
-        let size = view.size();
+    /// The hull under the bronze deck on screen: its top edge is what Rocky stands on.
+    pub fn roof_rect(&self) -> IRect {
+        let local = self.view.as_ref().map(ShipView::roof_rect_local);
+        let at = self.win.rect.top_left();
+        local.map_or(self.win.rect, |r| {
+            IRect::from_pos_size(at + r.top_left(), r.size())
+        })
+    }
+
+    /// Show the ship at `scale` from now on. Returns the canvas size.
+    fn set_scale(&mut self, scale: u32) -> IVec2 {
+        let view = ShipView::new(scale);
         self.view = Some(view);
-        size
+        view.size()
     }
 
     fn scale(&self) -> Option<u32> {
@@ -185,7 +197,7 @@ impl ShipWin {
 }
 
 impl App {
-    /// `Output::ShowShip`: show (or refresh and focus) the ship, then report its rect.
+    /// `Output::ShowShip`: show (or refresh and focus) the ship, then report its roof.
     pub(super) fn show_ship(&mut self, model: ShipViewModel) {
         self.ship.model = Some(model);
         let rect = if self.ship.is_open() {
@@ -200,7 +212,7 @@ impl App {
         }
         self.ship.bring_to_front();
         self.feed(Input::ShipOpened {
-            rect: self.ship.win.rect,
+            rect: self.ship.roof_rect(),
         });
     }
 
@@ -210,12 +222,7 @@ impl App {
         if !self.ship.is_open() {
             return;
         }
-        let at = self.ship.win.rect.top_left();
-        if let Some(scale) = self.ship.scale() {
-            // The tier badge's width follows the bond title.
-            self.ship.layout(scale);
-        }
-        self.ship.paint_at(at);
+        self.ship.paint_at(self.ship.win.rect.top_left());
     }
 
     /// `Output::HideShip` (and the shell's own minimize): tuck the ship away. Idempotent.
@@ -239,7 +246,7 @@ impl App {
     fn ship_rect_on_open(&mut self) -> IRect {
         if let Some(home) = self.ship.home {
             let mon = monitor_at(&self.monitors, centre(home));
-            let size = self.ship.layout(self.ship_scale_on(&mon));
+            let size = self.ship.set_scale(self.ship_scale_on(&mon));
             return reopen_rect(IRect::from_pos_size(home.top_left(), size), mon.work);
         }
         let (anchor, near_x) = if self.rocky.win.visible {
@@ -249,15 +256,15 @@ impl App {
         };
         let mon = monitor_at(&self.monitors, anchor);
         let scale = self.ship_scale_on(&mon);
-        let size = self.ship.layout(scale);
+        let size = self.ship.set_scale(scale);
         open_rect(size, near_x, &mon, scale)
     }
 
-    /// An open ship re-laid out where it is (at its monitor's current scale), kept on screen.
+    /// An open ship where it is, at its monitor's current scale, kept on screen.
     fn ship_rect_in_place(&mut self) -> IRect {
         let rect = self.ship.win.rect;
         let mon = monitor_at(&self.monitors, centre(rect));
-        let size = self.ship.layout(self.ship_scale_on(&mon));
+        let size = self.ship.set_scale(self.ship_scale_on(&mon));
         reopen_rect(IRect::from_pos_size(rect.top_left(), size), mon.work)
     }
 
@@ -265,8 +272,8 @@ impl App {
         mon.sprite_scale(self.settings.scale_override)
     }
 
-    /// After a monitor or scale change: re-scale and re-clamp an open ship, reporting a
-    /// changed rect with `ShipMoved` (the core already has the new monitors).
+    /// After a monitor or scale change: re-scale and re-clamp an open ship, reporting the
+    /// moved roof with `ShipMoved` (the core already has the new monitors).
     pub(super) fn ship_follow_screen(&mut self) {
         if !self.ship.is_open() || self.ship.grab.is_some() {
             return;
@@ -279,13 +286,13 @@ impl App {
         }
         if self.ship.paint_at(rect.top_left()) {
             self.feed(Input::ShipMoved {
-                rect: self.ship.win.rect,
+                rect: self.ship.roof_rect(),
             });
             self.ride_along();
         }
     }
 
-    /// Move the hull while it is dragged by the title bar: the grabbed point follows the
+    /// Move the hull while it is dragged: the grabbed point follows the
     /// cursor at window-local `local`, inside the work area of the monitor under it.
     fn drag_ship(&mut self, local: IVec2, grab: IVec2) {
         let rect = self.ship.win.rect;
@@ -298,7 +305,7 @@ impl App {
         if self.ship.win.move_to(target.top_left()) {
             self.stats.ship_moves += 1;
             self.feed(Input::ShipMoved {
-                rect: self.ship.win.rect,
+                rect: self.ship.roof_rect(),
             });
             self.ride_along();
         }

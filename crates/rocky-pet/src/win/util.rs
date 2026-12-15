@@ -10,7 +10,14 @@ use windows_sys::Win32::Foundation::{GetLastError, HINSTANCE, LPARAM, POINT, REC
 use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleFileNameW, GetModuleHandleW};
-use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows_sys::Win32::System::Time::{
+    GetTimeZoneInformation, TIME_ZONE_ID_INVALID, TIME_ZONE_INFORMATION,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetSystemMetrics, SM_SWAPBUTTON};
+
+use crate::pointer::Button;
+use crate::timing::{Season, utc_offset_minutes};
 
 /// `s` as a NUL-terminated UTF-16 string.
 pub fn wide(s: &str) -> Vec<u16> {
@@ -88,10 +95,43 @@ pub const fn hiword(v: usize) -> u16 {
 
 /// The cursor in physical screen pixels.
 pub fn cursor_pos() -> IVec2 {
+    cursor_if_known().unwrap_or(IVec2::ZERO)
+}
+
+/// Like [`cursor_pos`], but `None` while Windows will not say (the lock screen and the UAC
+/// desktop).
+pub fn cursor_if_known() -> Option<IVec2> {
     let mut p = POINT { x: 0, y: 0 };
     // SAFETY: `p` is a valid out pointer.
-    unsafe { GetCursorPos(&mut p) };
-    IVec2::new(p.x, p.y)
+    (unsafe { GetCursorPos(&mut p) } != 0).then(|| IVec2::new(p.x, p.y))
+}
+
+/// The primary mouse button (the right one for left-handed settings), wherever the cursor
+/// is. A plain state query: no hook, and the click goes where it was meant to go.
+pub fn primary_button() -> Button {
+    // SAFETY: state queries without pointers.
+    let state = unsafe {
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        GetAsyncKeyState(i32::from(if swapped { VK_RBUTTON } else { VK_LBUTTON }))
+    };
+    Button {
+        down: state < 0,
+        pressed: state & 1 != 0,
+    }
+}
+
+/// Windows' local time minus UTC in minutes, daylight saving included (None if unknown).
+pub fn utc_offset_min() -> Option<i32> {
+    let mut tz = TIME_ZONE_INFORMATION::default();
+    // SAFETY: a valid out pointer.
+    let season = match unsafe { GetTimeZoneInformation(&mut tz) } {
+        TIME_ZONE_ID_INVALID => return None,
+        1 => Season::Standard, // TIME_ZONE_ID_STANDARD
+        2 => Season::Daylight, // TIME_ZONE_ID_DAYLIGHT
+        _ => Season::Fixed,    // TIME_ZONE_ID_UNKNOWN
+    };
+    let offset = utc_offset_minutes(season, tz.Bias, tz.StandardBias, tz.DaylightBias);
+    Some(offset)
 }
 
 pub fn irect(r: &RECT) -> IRect {

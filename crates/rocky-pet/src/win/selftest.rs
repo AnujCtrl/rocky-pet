@@ -9,9 +9,9 @@
 //!
 //! Probes that need rocky-core code from W1-W3 (hotkey parser, bubble / panel / prop
 //! renderers, a full `App` session through the real message loop, the *Blip-A* ship window
-//! driven end to end) each run in a child process (`--selftest-probe <name>`). A crash
-//! there cannot take the report down, and a Phase 0 `todo!()` stub is reported as `skip`
-//! (exit code 77) instead of a failure.
+//! and Rocky's activities driven end to end) each run in a child process
+//! (`--selftest-probe <name>`). A crash there cannot take the report down, and a Phase 0
+//! `todo!()` stub is reported as `skip` (exit code 77) instead of a failure.
 
 use std::io::Read;
 use std::process::{Command, Stdio};
@@ -23,30 +23,33 @@ use rocky_core::gfx::{
 use rocky_core::io::TrophyId;
 use rocky_core::mind::hotkey::{from_hotkey_control, to_hotkey_control, to_win32_hotkey};
 use rocky_core::{
-    AnimKey, Canvas, ChipItem, IRect, IVec2, Input, MenuCmd, Mixer, Output, PanelModel,
-    PersistedState, Prop, Settings, Sound, Sprites,
+    ActivityKind, AnimKey, AnimState, Canvas, ChipItem, Direction, IRect, IVec2, Input, MenuCmd,
+    Mixer, Output, PanelModel, PersistedState, Prop, Settings, Sound, Sprites,
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_SHIFT, VK_ESCAPE};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsWindow, PostMessageW, SendMessageW, WM_CLOSE, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_EX_TRANSPARENT,
+    GW_HWNDPREV, GetWindow, GetWindowRect, IsWindow, PostMessageW, SendMessageW, WM_CLOSE,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 use super::app::{self, App, init_common_controls, with_app};
 use super::audio_out::Device;
 use super::single_instance::{self, Instance};
 use super::tray::{self, Tray};
-use super::util::{exe_path, irect};
+use super::util::{exe_path, irect, utc_offset_min};
 use super::windows::{self as wins, Kind, Overlay};
 use super::{autostart, fullscreen, hotkey, monitors, panic, paths};
 use crate::persist::{self, DataPaths};
+use crate::pointer::Button;
 use crate::screen::{FALLBACK_MONITOR, monitor_at};
 use crate::selftest_core::{EXIT_CORE_STUB, Report, Status, core_checks};
 
 /// Crash-isolated probes, in report order.
-pub const PROBES: [&str; 6] = ["hotkey", "bubble", "panel", "prop", "session", "ship"];
+pub const PROBES: [&str; 7] = [
+    "hotkey", "bubble", "panel", "prop", "session", "ship", "activity",
+];
 /// Longest a probe may run before it is killed and reported as failed.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -139,6 +142,13 @@ pub fn run() -> i32 {
         format!("count={} [{}]", mons.len(), desc.join("; ")),
     );
     let primary = mons.first().copied().unwrap_or(FALLBACK_MONITOR);
+
+    let offset = utc_offset_min();
+    r.prefer(
+        "time_zone",
+        offset.is_some_and(|m| m.abs() <= 14 * 60),
+        format!("GetTimeZoneInformation utc_offset_min={offset:?}"),
+    );
 
     let fs = fullscreen::probe(&[]);
     r.ok(
@@ -294,6 +304,7 @@ fn windows_check(r: &mut Report, ctl: HWND, work: IRect) {
         Kind::Prop,
         Kind::Ghost,
         Kind::Ship,
+        Kind::Activity,
     ] {
         let mut o = Overlay::new(kind, ctl);
         let ok = o.is_valid() && o.present(&plain, IVec2::new(work.left + 40, work.top + 40));
@@ -311,15 +322,18 @@ fn windows_check(r: &mut Report, ctl: HWND, work: IRect) {
     r.require("window_styles", styles_ok, styles.join(" "));
 }
 
-/// Does a live window of `kind` have the extended styles it needs? Bubble, prop and drag
-/// ghost are fully click-through (`TRANSPARENT`); the panel takes clicks; Blip-A is a plain
-/// layered tool window (not topmost, so Rocky stays above it, and activatable for `Esc`).
+/// Does a live window of `kind` have the extended styles it needs? Bubble, prop, activity
+/// and drag ghost are fully click-through (`TRANSPARENT`) and never take the focus; the
+/// panel takes clicks; Blip-A is a plain layered tool window (not topmost, so Rocky stays
+/// above it, and activatable for `Esc`).
 fn style_check(kind: Kind, ex: u32) -> (bool, String) {
     let has = |bit: u32| ex & bit != 0;
     let layered = has(WS_EX_LAYERED) && has(WS_EX_TOOLWINDOW);
     let good = layered
         && match kind {
-            Kind::Bubble | Kind::Prop | Kind::Ghost => has(WS_EX_TRANSPARENT) && has(WS_EX_TOPMOST),
+            Kind::Bubble | Kind::Prop | Kind::Ghost | Kind::Activity => {
+                has(WS_EX_TRANSPARENT) && has(WS_EX_TOPMOST) && has(WS_EX_NOACTIVATE)
+            }
             Kind::Rocky | Kind::Panel => !has(WS_EX_TRANSPARENT) && has(WS_EX_TOPMOST),
             Kind::Ship => !has(WS_EX_TRANSPARENT) && !has(WS_EX_TOPMOST) && !has(WS_EX_NOACTIVATE),
             Kind::Controller | Kind::Settings => true,
@@ -463,7 +477,8 @@ pub fn run_probe(name: &str) -> i32 {
         "panel" => probe_panel(work),
         "prop" => probe_prop(work),
         "session" => probe_session(data),
-        "ship" => probe_ship(data),
+        "ship" => in_session(data, ship_steps),
+        "activity" => in_session(data, activity_steps),
         other => (1, format!("unknown probe {other:?}")),
     };
     println!("{detail}");
@@ -733,7 +748,7 @@ impl SimTicks {
     }
 
     /// Tick until `done` holds (checked after every tick), at most `max` ticks.
-    fn until(&mut self, max: u32, mut done: impl FnMut(&App) -> bool) -> Option<u32> {
+    fn until(&mut self, max: u32, mut done: impl FnMut(&mut App) -> bool) -> Option<u32> {
         (1..=max).find(|_| {
             self.run(1);
             with_app(|a| done(a)).unwrap_or(false)
@@ -746,22 +761,12 @@ fn opaque_px(c: &Canvas) -> usize {
     c.px.chunks_exact(4).filter(|p| p[3] != 0).count()
 }
 
-/// Rocky's ship *Blip-A* end to end through a real `App`, driven by the same window
-/// messages a user produces:
-///
-/// 1. `OpenShip` -> `ShowShip`: one `UpdateLayeredWindow`, on screen, a layered tool window
-///    below the topmost overlays, inside the work area, reported to the core (`ShipOpened`
-///    gives it a hull roof) and ignored by the fullscreen probe.
-/// 2. Hover and click: the trophy / `[–]` / title-bar hit tests, hover repaints only on
-///    change, a trophy click makes Rocky talk.
-/// 3. "Call Rocky": he builds a Xenonite ladder (a click-through prop window) and climbs
-///    onto the roof; the ladder is hidden on arrival (`HideProp`).
-/// 4. Title-bar drag: the window and the roof move (`ShipMoved`), Rocky rides along.
-/// 5. Hover-petting strokes and the sparkle render path.
-/// 6. `[–]`: hidden to the tray, the roof is gone, Rocky drops back onto the taskbar.
-/// 7. Re-open where it was, then `Esc` and Alt+F4 tuck it away without destroying it.
-fn probe_ship(data: DataPaths) -> (i32, String) {
-    // A returning user: no first-run intro to wait for.
+/// Run `steps` on a real `App` with a returning user (no first-run intro to wait for) and a
+/// data directory of its own, then quit it.
+fn in_session(
+    data: DataPaths,
+    steps: fn(&mut SimTicks) -> Result<String, String>,
+) -> (i32, String) {
     let now_s = crate::timing::unix_ms(std::time::SystemTime::now()) / 1000;
     let state = PersistedState {
         first_run: false,
@@ -779,7 +784,7 @@ fn probe_ship(data: DataPaths) -> (i32, String) {
     let mut t = SimTicks {
         now_ms: now_s * 1000,
     };
-    let result = ship_steps(&mut t);
+    let result = steps(&mut t);
     let _ = with_app(|a| a.feed(Input::QuitRequested));
     let exited = app::uninstall().is_some_and(|a| a.is_exiting());
     match result {
@@ -789,7 +794,23 @@ fn probe_ship(data: DataPaths) -> (i32, String) {
     }
 }
 
-/// [`probe_ship`]'s steps; `Err` names the first one that failed, with what it saw.
+/// Rocky's ship *Blip-A* end to end through a real `App`, driven by the same window
+/// messages a user produces:
+///
+/// 1. `OpenShip` -> `ShowShip`: one `UpdateLayeredWindow`, on screen, a layered tool window
+///    below the topmost overlays, inside the work area, reported to the core (`ShipOpened`
+///    gives it the bronze deck as a roof) and ignored by the fullscreen probe.
+/// 2. The shape: the corners and the channels beside the hub are transparent and no target;
+///    every pod, crystal and button is one; any bare hull drags.
+/// 3. Hover and click: hover repaints only on change, a trophy click makes Rocky talk.
+/// 4. "Call": he builds a Xenonite ladder (a click-through prop window) and climbs onto the
+///    deck, his feet exactly on its first row; the ladder is hidden on arrival (`HideProp`).
+/// 5. A drag by the hull: the window and the roof move (`ShipMoved`), Rocky rides along.
+/// 6. Hover-petting strokes and the sparkle render path.
+/// 7. `[–]`: hidden to the tray, the roof is gone, Rocky drops back onto the taskbar.
+/// 8. Re-open where it was, then `Esc` and Alt+F4 tuck it away without destroying it.
+///
+/// `Err` names the first step that failed, with what it saw.
 fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
     // Rocky lands on the floor of the first monitor.
     t.run(120);
@@ -799,7 +820,7 @@ fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
     let opened = with_app(|a| {
         let w = &a.ship.win;
         let work = monitor_at(&a.monitors, w.rect.top_left()).work;
-        let roof = a.pet.body().ship_roof().map(|p| p.y);
+        let roof = a.pet.body().ship_roof().map(|p| (p.left, p.right, p.y));
         let style = style_check(Kind::Ship, w.ex_style());
         (
             w.hwnd,
@@ -818,6 +839,19 @@ fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
     .map_err(|e| format!("app {e:?}"))?;
     let (ship, rect, visible, work, roof, core_open, presents, failures, style, ignored, rocky) =
         opened;
+    let view = with_app(|a| a.ship.view().copied())
+        .ok()
+        .flatten()
+        .ok_or("no ship view")?;
+    // The bronze deck within the window; its top row is where his feet go.
+    let deck = view.roof_rect_local();
+    let on_deck = |window: IRect| window.top + deck.top;
+    let roof_ok = roof
+        == Some((
+            (rect.left + deck.left) as f32,
+            (rect.left + deck.right) as f32,
+            on_deck(rect) as f32,
+        ));
     let opened_ok = visible
         && core_open
         && presents >= 1
@@ -825,10 +859,11 @@ fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
         && style.0
         && ignored
         && work.contains_rect(&rect)
+        && rect.size() == view.size()
         && os_rect(ship) == rect
-        && roof == Some(rect.top as f32);
+        && roof_ok;
     let mut detail = format!(
-        "open: ULW={} visible={visible} rect={}x{}@({},{}) in_work={} roof={roof:?} {} fullscreen_ignored={ignored}",
+        "open: ULW={} visible={visible} rect={}x{}@({},{}) in_work={} roof={roof:?} roof_is_deck={roof_ok} {} fullscreen_ignored={ignored}",
         presents >= 1 && failures == 0,
         rect.width(),
         rect.height(),
@@ -841,28 +876,63 @@ fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
         return Err(detail);
     }
 
-    // 2. Hit tests, hover, a trophy click.
+    // 2. The shape of the hull.
+    let (empty_ok, clear_px, targets_ok) = with_app(|a| {
+        let s = view.scale() as i32;
+        let (w, h) = (view.size().x, view.size().y);
+        let empty = |p: IVec2| a.ship.canvas.alpha(p.x, p.y) == 0 && a.ship.target_at(p).is_none();
+        let corners = [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)];
+        // The channel on either side of the hub, between the wing and the hull.
+        let channel = [(20, 130), (90, 130), (380, 130)].map(|(x, y)| (x * s, y * s));
+        let empty_ok = corners
+            .into_iter()
+            .chain(channel)
+            .all(|(x, y)| empty(IVec2::new(x, y)));
+        let clear = (w * h) as usize - opaque_px(&a.ship.canvas);
+        let aimed = |hit| view.hit_rect(hit).map(|r| view.hit(centre(r))) == Some(Some(hit));
+        let pods = TrophyId::ALL.map(ShipHit::Trophy);
+        let crystals = [ShipHit::Minimize, ShipHit::Close];
+        let buttons = [
+            ShipHit::CallRocky,
+            ShipHit::StartFocus,
+            ShipHit::GiveGift,
+            ShipHit::OpenSettings,
+        ];
+        let targets_ok = pods.into_iter().chain(crystals).chain(buttons).all(aimed)
+            && view.hit(view.grab_point()) == Some(ShipHit::TitleBar);
+        (empty_ok, clear, targets_ok)
+    })
+    .map_err(|e| format!("app {e:?}"))?;
+    let clear = clear_px as f32 / (rect.width() * rect.height()) as f32;
+    detail += &format!(
+        " | hull: click_through_corners_and_channels={empty_ok} transparent={:.1}% pods+crystals+buttons={targets_ok}",
+        clear * 100.0
+    );
+    if !empty_ok || !targets_ok || !(0.4..0.6).contains(&clear) {
+        return Err(detail);
+    }
+
+    // 3. Hit tests, hover, a trophy click.
     let targets = with_app(|a| {
         a.ship.view().map(|v| {
             let at = |hit| v.hit_rect(hit).map(centre).unwrap_or(IVec2::new(-1, -1));
-            let header = v.hit_rect(ShipHit::TitleBar).unwrap_or_default();
             (
                 at(ShipHit::Trophy(TrophyId::AstrophageVial)),
                 at(ShipHit::Minimize),
                 at(ShipHit::CallRocky),
-                IVec2::new(header.left + 24, header.top + header.height() / 2),
+                v.grab_point(),
             )
         })
     })
     .ok()
     .flatten()
     .ok_or("no ship layout")?;
-    let (trophy_at, minimize_at, call_at, title_at) = targets;
+    let (trophy_at, minimize_at, call_at, hull_at) = targets;
     let hits = with_app(|a| {
         (
             a.ship.target_at(trophy_at),
             a.ship.target_at(minimize_at),
-            a.ship.target_at(title_at),
+            a.ship.target_at(hull_at),
         )
     })
     .map_err(|e| format!("app {e:?}"))?;
@@ -887,46 +957,49 @@ fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
             && hover_repaints == 1
             && bubble;
     detail += &format!(
-        " | hit: trophy={:?} minimize={:?} title={:?} hover_repaints={hover_repaints} trophy_click_bubble={bubble}",
+        " | hit: trophy={:?} minimize={:?} hull={:?} hover_repaints={hover_repaints} trophy_click_bubble={bubble}",
         hits.0, hits.1, hits.2
     );
     if !hits_ok {
         return Err(detail);
     }
 
-    // 3. Call Rocky: a click-through ladder, then Rocky on the roof and the ladder gone.
+    // 4. Call Rocky: a click-through ladder, then Rocky on the deck and the ladder gone.
     click(ship, call_at);
-    let (mut ladder_seen, mut ladder_click_through) = (false, true);
+    let (mut ladder_seen, mut ladder_click_through, mut ladder_behind) = (false, true, true);
     let climbed = t.until(900, |a| {
         if a.prop.visible {
             ladder_seen = true;
             ladder_click_through &= a.prop.ex_style() & WS_EX_TRANSPARENT != 0;
+            // SAFETY: walking the z-order from our own window.
+            ladder_behind &= unsafe { GetWindow(a.prop.hwnd, GW_HWNDPREV) } == a.rocky.win.hwnd;
         }
         a.pet.body().is_on_ship()
     });
     t.run(2);
-    let (prop_hidden, foot, ship_top) = with_app(|a| {
+    let (prop_hidden, foot, deck_y) = with_app(|a| {
         (
             !a.prop.os_visible() && !a.prop.visible,
             a.rocky.foot,
-            a.ship.win.rect.top,
+            on_deck(a.ship.win.rect),
         )
     })
     .map_err(|e| format!("app {e:?}"))?;
     let climb_ok = climbed.is_some()
         && ladder_seen
         && ladder_click_through
+        && ladder_behind
         && prop_hidden
-        && foot.y == ship_top;
+        && foot.y == deck_y;
     detail += &format!(
-        " | climb: ticks={climbed:?} ladder_seen={ladder_seen} ladder_click_through={ladder_click_through} ladder_hidden_after={prop_hidden} rocky_on_roof={}",
-        foot.y == ship_top
+        " | climb: ticks={climbed:?} ladder_seen={ladder_seen} ladder_click_through={ladder_click_through} ladder_behind_rocky={ladder_behind} ladder_hidden_after={prop_hidden} feet_on_deck={}",
+        foot.y == deck_y
     );
     if !climb_ok {
         return Err(detail);
     }
 
-    // 4. Drag the hull by its title bar, two steps towards the screen centre.
+    // 5. Drag the ship by its hull, two steps towards the screen centre.
     let toward = if centre(rect).x < work.left + work.width() / 2 {
         80
     } else {
@@ -935,11 +1008,11 @@ fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
     let step = IVec2::new(toward, -30);
     let (before, foot_before) =
         with_app(|a| (a.ship.win.rect, a.rocky.foot)).map_err(|e| format!("app {e:?}"))?;
-    send(ship, WM_LBUTTONDOWN, 1, mouse_lparam(title_at));
+    send(ship, WM_LBUTTONDOWN, 1, mouse_lparam(hull_at));
     // The window follows the cursor, so each step is the same window-local offset.
-    send(ship, WM_MOUSEMOVE, 1, mouse_lparam(title_at + step));
-    send(ship, WM_MOUSEMOVE, 1, mouse_lparam(title_at + step));
-    send(ship, WM_LBUTTONUP, 0, mouse_lparam(title_at + IVec2::ZERO));
+    send(ship, WM_MOUSEMOVE, 1, mouse_lparam(hull_at + step));
+    send(ship, WM_MOUSEMOVE, 1, mouse_lparam(hull_at + step));
+    send(ship, WM_LBUTTONUP, 0, mouse_lparam(hull_at + IVec2::ZERO));
     let dragged = with_app(|a| {
         (
             a.ship.win.rect,
@@ -954,12 +1027,12 @@ fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
     .map_err(|e| format!("app {e:?}"))?;
     let (after, moves, roof, aboard, foot_after, rocky_rect, released) = dragged;
     let moved = after.top_left() - before.top_left();
-    let rode = foot_after - foot_before == moved && foot_after.y == after.top;
+    let rode = foot_after - foot_before == moved && foot_after.y == on_deck(after);
     let drag_ok = moved == step * 2
         && moves == 2
         && released
         && os_rect(ship) == after
-        && roof == Some(after.top as f32)
+        && roof == Some(on_deck(after) as f32)
         && aboard
         && rode
         && os_rect(rocky) == rocky_rect;
@@ -967,13 +1040,13 @@ fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
         " | drag: moved=({},{}) ShipMoved={moves} roof_follows={} rocky_rides_along={rode}",
         moved.x,
         moved.y,
-        roof == Some(after.top as f32)
+        roof == Some(on_deck(after) as f32)
     );
     if !drag_ok {
         return Err(detail);
     }
 
-    // 5. Hover-petting: rub across Rocky (real time: the shell throttles strokes), then
+    // 6. Hover-petting: rub across Rocky (real time: the shell throttles strokes), then
     //    the sparkle render path itself.
     let rub_at = with_app(|a| centre(IRect::from_pos_size(IVec2::ZERO, a.rocky.win.rect.size())))
         .map_err(|e| format!("app {e:?}"))?;
@@ -1008,7 +1081,7 @@ fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
         return Err(detail);
     }
 
-    // 6. Minimize with `[–]`: hidden, the roof gone, Rocky back on the taskbar.
+    // 7. Minimize with `[–]`: hidden, the roof gone, Rocky back on the taskbar.
     let floor = work.bottom;
     let aboard = with_app(|a| a.pet.body().is_on_ship()).unwrap_or(false);
     click(ship, minimize_at);
@@ -1033,7 +1106,7 @@ fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
         return Err(detail);
     }
 
-    // 7. Re-open where it was left, then Esc and Alt+F4 (WM_CLOSE) tuck it away again.
+    // 8. Re-open where it was left, then Esc and Alt+F4 (WM_CLOSE) tuck it away again.
     let reopen = |key: u32| -> Result<(IRect, bool, bool), String> {
         let _ = with_app(|a| a.feed(Input::MenuAction(MenuCmd::OpenShip)));
         let shown = with_app(|a| (a.ship.win.rect, a.ship.win.os_visible()))
@@ -1062,6 +1135,250 @@ fn ship_steps(t: &mut SimTicks) -> Result<String, String> {
     let failures = with_app(|a| a.ship.present_failures).unwrap_or(1);
     if !reopen_ok || failures != 0 {
         return Err(format!("{detail} ship_present_failures={failures}"));
+    }
+    Ok(detail)
+}
+
+/// Start `kind` right now, the way the core does when the human asks for it.
+fn start_activity(a: &mut App, kind: ActivityKind) -> bool {
+    let mut out = Vec::new();
+    let started = a.pet.start_activity(kind, &mut out);
+    for o in out {
+        a.apply(o);
+    }
+    started
+}
+
+/// The last row of `c` with anything opaque in it (-1 for an empty canvas).
+fn last_opaque_row(c: &Canvas) -> i32 {
+    let has = |y: &i32| (0..c.w as i32).any(|x| c.alpha(x, *y) != 0);
+    (0..c.h as i32).rev().find(has).unwrap_or(-1)
+}
+
+/// Rocky's activities end to end through a real `App`:
+///
+/// 1. `climb.png` and `zip.png` decode (8 frames each, zip mirrored to the left) and show.
+/// 2. Cursor polling: throttled `CursorMoved`s; three clicks on the taskbar are three
+///    `TaskbarKnock`s and send him into the crawlspace.
+/// 3. The activity window: a click-through overlay directly above Rocky's.
+/// 4. He sinks into the hatch: nothing of him is drawn from the clip row down, then he is
+///    gone, pops up where the human knocks, and climbs out whole.
+/// 5. `HideActivity` leaves no window behind.
+/// 6. Every activity shows something, and hiding Rocky clears the stage at once.
+fn activity_steps(t: &mut SimTicks) -> Result<String, String> {
+    let gone = |e| format!("app {e:?}");
+    t.run(120);
+
+    // 1. The climbing and zipping sheets.
+    let sheets = with_app(|a| {
+        let mut shown = true;
+        for state in [AnimState::Climb, AnimState::Zip] {
+            shown &= a.sprites.frame_count(state) == 8;
+            for step in 0..8 {
+                let frame = |dir| a.sprites.frame(AnimKey::looping(state, dir), step);
+                let (right, left) = (frame(Direction::SE), frame(Direction::SW));
+                let want = match state {
+                    AnimState::Zip => right.mirrored(),
+                    _ => right.clone(),
+                };
+                let mut canvas = Canvas::default();
+                render_rocky(right, 2, &mut canvas);
+                let mut o = Overlay::new(Kind::Rocky, std::ptr::null_mut());
+                shown &= *left == want
+                    && opaque_px(&canvas) > 4_000
+                    && o.present(&canvas, IVec2::new(40, 40));
+                o.destroy();
+            }
+        }
+        shown
+    })
+    .map_err(gone)?;
+    let mut detail = format!("sheets: climb+zip={sheets}");
+    if !sheets {
+        return Err(detail);
+    }
+
+    // 2. The cursor, and three knocks on the taskbar well away from Rocky.
+    let calm = t.until(900, |a| a.pet.brain_state().is_free());
+    let (spot, far, middle) = with_app(|a| {
+        let work = monitor_at(&a.monitors, a.rocky.foot).work;
+        let (third, y) = (work.width() / 3, work.bottom - 2);
+        let mid = work.left + work.width() / 2;
+        let (near, far) = if a.rocky.foot.x < mid {
+            (work.right - third, work.left + third)
+        } else {
+            (work.left + third, work.right - third)
+        };
+        let middle = IVec2::new(mid, work.top + work.height() / 2);
+        (IVec2::new(near, y), IVec2::new(far, y), middle)
+    })
+    .map_err(gone)?;
+    let mut clock = 10_000;
+    let mut mouse = |p: IVec2, down: bool| {
+        clock += 33;
+        let button = Button {
+            down,
+            pressed: false,
+        };
+        with_app(|a| a.watch_pointer(Some(p), clock, || button))
+    };
+    let before = with_app(|a| a.stats).map_err(gone)?;
+    for dx in 0..30 {
+        let _ = mouse(middle + IVec2::new(dx * 8, 0), false);
+    }
+    let _ = mouse(middle, true);
+    let _ = mouse(middle, false);
+    let after_sweep = with_app(|a| a.stats).map_err(gone)?;
+    let moves = after_sweep.cursor_moves - before.cursor_moves;
+    let mut knock = |t: &mut SimTicks, p: IVec2| {
+        for down in [false, true, false] {
+            let _ = mouse(p, down);
+            t.run(1);
+        }
+    };
+    for _ in 0..3 {
+        knock(t, spot);
+    }
+    let (knocks, show) = with_app(|a| {
+        (
+            a.stats.knocks - before.knocks,
+            a.pet.activity().map(|s| s.0),
+        )
+    })
+    .map_err(gone)?;
+    let knock_ok = calm.is_some()
+        && (5..=9).contains(&moves)
+        && after_sweep.knocks == before.knocks
+        && knocks == 3
+        && show == Some(ActivityKind::CrawlspaceInspection);
+    detail += &format!(" | pointer: CursorMoved={moves}/30 TaskbarKnock={knocks} -> {show:?}");
+    if !knock_ok {
+        return Err(detail);
+    }
+
+    // 3. The overlay appears: click-through, directly above Rocky.
+    let appeared = t.until(900, |a| a.activity.visible && a.activity.rect.area() > 1);
+    let (style, shown, above) = with_app(|a| {
+        // SAFETY: walking the z-order from our own window.
+        let above = unsafe { GetWindow(a.rocky.win.hwnd, GW_HWNDPREV) };
+        (
+            style_check(Kind::Activity, a.activity.ex_style()),
+            a.activity.os_visible() && os_rect(a.activity.hwnd) == a.activity.rect,
+            above == a.activity.hwnd,
+        )
+    })
+    .map_err(gone)?;
+    detail += &format!(
+        " | overlay: ticks={appeared:?} {} shown={shown} directly_above_rocky={above}",
+        style.1
+    );
+    if appeared.is_none() || !style.0 || !shown || !above {
+        return Err(detail);
+    }
+
+    // 4. Into the hatch, up again where the human knocks, and out.
+    let (mut cut_frames, mut cut_clean) = (0, true);
+    let mut watch_cut = |a: &mut App| {
+        let top = a.rocky.win.rect.top;
+        let Some(row) = a.rocky.clip_y.map(|y| (y - top).max(0)) else {
+            return;
+        };
+        if a.rocky.win.visible && row < a.rocky.canvas.h as i32 {
+            cut_frames += 1;
+            cut_clean &= last_opaque_row(&a.rocky.canvas) < row;
+        }
+    };
+    let inside = t.until(900, |a| {
+        watch_cut(a);
+        a.rocky.clip_y.is_some() && !a.rocky.win.visible
+    });
+    let sunk_hidden = with_app(|a| !a.rocky.win.os_visible()).map_err(gone)?;
+    // He pulls the lid shut behind him, and then he listens.
+    t.run(30);
+    knock(t, far);
+    let popped = t.until(600, |a| {
+        watch_cut(a);
+        a.rocky.win.visible
+    });
+    let popped_at = with_app(|a| a.rocky.foot.x - far.x).map_err(gone)?;
+    let over = t.until(3_000, |a| {
+        watch_cut(a);
+        !a.activity.visible
+    });
+    let whole = with_app(|a| {
+        let feet = last_opaque_row(&a.rocky.canvas);
+        let floor = monitor_at(&a.monitors, a.rocky.foot).floor_y();
+        a.rocky.clip_y.is_none()
+            && a.rocky.win.os_visible()
+            && a.rocky.foot.y == floor
+            && a.rocky.win.rect.top + feet >= floor - 6 * a.rocky.scale as i32
+    })
+    .map_err(gone)?;
+    let crawl_ok = inside.is_some()
+        && sunk_hidden
+        && popped.is_some()
+        && popped_at.abs() <= 4
+        && over.is_some()
+        && cut_frames > 0
+        && cut_clean
+        && whole;
+    detail += &format!(
+        " | hatch: sinks={} clipped_frames={cut_frames} nothing_below_clip={cut_clean} pops_up_at_knock={}({popped_at:+} px) climbs_out_whole={whole}",
+        inside.is_some() && sunk_hidden,
+        popped.is_some() && popped_at.abs() <= 4,
+    );
+    if !crawl_ok {
+        return Err(detail);
+    }
+
+    // 5. The stage is empty.
+    let (hidden, scenes, failures) = with_app(|a| {
+        (
+            !a.activity.os_visible(),
+            a.stats.scenes,
+            a.stats.scene_failures,
+        )
+    })
+    .map_err(gone)?;
+    detail += &format!(" | HideActivity: hidden={hidden} scenes={scenes} failures={failures}");
+    if !hidden || failures != 0 {
+        return Err(detail);
+    }
+
+    // 6. Every activity, with his ship open for those that need it.
+    let _ = with_app(|a| a.feed(Input::MenuAction(MenuCmd::OpenShip)));
+    let mut shown = Vec::new();
+    for kind in ActivityKind::ALL {
+        let started = t.until(1_500, |a| {
+            a.pet.brain_state().is_free() && start_activity(a, kind)
+        });
+        let seen = t.until(1_500, |a| {
+            a.activity.visible
+                && a.activity.rect.area() > 1
+                && a.pet.activity().is_some_and(|(k, _)| k == kind)
+        });
+        let cleared = with_app(|a| {
+            a.feed(Input::MenuAction(MenuCmd::ToggleHide));
+            let cleared = !a.activity.os_visible() && a.rocky.clip_y.is_none();
+            a.feed(Input::MenuAction(MenuCmd::ToggleHide));
+            cleared
+        })
+        .map_err(gone)?;
+        if started.is_none() || seen.is_none() || !cleared {
+            return Err(format!(
+                "{detail} | {kind:?}: started={started:?} seen={seen:?} cleared={cleared}"
+            ));
+        }
+        shown.push(kind);
+    }
+    let failures = with_app(|a| a.stats.scene_failures).unwrap_or(1);
+    detail += &format!(
+        " | all: shown_and_cleared={}/{} failures={failures}",
+        shown.len(),
+        ActivityKind::ALL.len()
+    );
+    if failures != 0 {
+        return Err(detail);
     }
     Ok(detail)
 }

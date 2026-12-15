@@ -7,7 +7,7 @@
 //! | [`windows`] | window classes, the controller window, `Overlay` (a layered popup + its surface) |
 //! | [`surface`] | `LayeredSurface`: a top-down 32-bpp premultiplied DIB section + `UpdateLayeredWindow` |
 //! | [`input`] | Rocky's click / drag / right-click / hover-petting, the panel's hover / pick / drag-to-Rocky / close |
-//! | [`ship_win`] | Rocky's ship *Blip-A*: the movable, minimizable trophy-shelf window |
+//! | [`ship_win`] | Rocky's ship *Blip-A*: the movable, minimizable, ship-shaped trophy window |
 //! | [`tray`], [`menu`] | `Shell_NotifyIconW` v4 icon + balloons; the shared `TrackPopupMenuEx` menu |
 //! | [`settings_dlg`] | the modeless native Settings window (common controls) |
 //! | [`hotkey`], [`autostart`] | `RegisterHotKey`; the `HKCU\...\Run` entry |

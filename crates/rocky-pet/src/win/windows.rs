@@ -6,22 +6,27 @@
 //! | Controller (hidden `WS_POPUP`, never shown) | `TOOLWINDOW` |
 //! | Rocky | `LAYERED \| TOPMOST \| TOOLWINDOW \| NOACTIVATE` (alpha-0 pixels click through) |
 //! | Panel | same as Rocky |
-//! | Bubble, Prop, drag Ghost | same + `TRANSPARENT` (fully click-through) |
+//! | Activity, Bubble, Prop, drag Ghost | same + `TRANSPARENT` (fully click-through) |
 //! | Ship (*Blip-A*) | `LAYERED \| TOOLWINDOW`: a normal, activatable app window below every topmost overlay, so Rocky perches *on* its roof; no taskbar button |
+//!
+//! Bottom to top, the overlays are stacked: prop (he climbs in front of the ladder), Rocky,
+//! activity (what he holds is in front of him), bubble, panel, ghost (see `App::restack`).
 
 use std::ptr::{null, null_mut};
 
 use rocky_core::{Canvas, IRect, IVec2};
 use windows_sys::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Gdi::{COLOR_BTNFACE, HBRUSH};
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CS_DBLCLKS, CreateWindowExW, DestroyWindow, GWL_EXSTYLE, GWLP_USERDATA, GetWindowLongPtrW,
-    HICON, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsWindow, IsWindowVisible, LoadCursorW,
-    RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WNDCLASSEXW, WS_EX_LAYERED,
+    GetWindowThreadProcessId, HICON, HWND_TOPMOST, IDC_ARROW, IDC_HAND, IsWindow, IsWindowVisible,
+    LoadCursorW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SetWindowLongPtrW, SetWindowPos, ShowWindow, WM_APP, WNDCLASSEXW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    WindowFromPoint,
 };
 use windows_sys::core::{PCWSTR, w};
 
@@ -52,6 +57,8 @@ pub enum Kind {
     Ghost = 6,
     Settings = 7,
     Ship = 8,
+    /// The things of the activity Rocky is busy with, directly above him.
+    Activity = 9,
 }
 
 impl Kind {
@@ -67,6 +74,7 @@ impl Kind {
             Kind::Ghost,
             Kind::Settings,
             Kind::Ship,
+            Kind::Activity,
         ]
         .into_iter()
         .find(|k| *k as isize == v)
@@ -77,7 +85,7 @@ impl Kind {
         let base = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
         match self {
             Kind::Rocky | Kind::Panel => base,
-            Kind::Bubble | Kind::Prop | Kind::Ghost => base | WS_EX_TRANSPARENT,
+            Kind::Bubble | Kind::Prop | Kind::Ghost | Kind::Activity => base | WS_EX_TRANSPARENT,
             Kind::Controller => WS_EX_TOOLWINDOW,
             Kind::Settings => 0,
             // Not topmost (Rocky and his props stay above it), and it may take focus (Esc).
@@ -164,6 +172,18 @@ pub fn create_controller() -> HWND {
     )
 }
 
+/// Would a click at screen point `p` go to one of RockyPet's own windows (Rocky, the panel,
+/// the ship, the settings, an open menu)? Click-through windows and transparent pixels are
+/// looked through, the way Windows does for a real click.
+pub fn is_ours_at(p: IVec2) -> bool {
+    // SAFETY: plain queries; the out pointer is valid, a null HWND gives thread id 0.
+    unsafe {
+        let mut pid = 0;
+        let hwnd = WindowFromPoint(POINT { x: p.x, y: p.y });
+        GetWindowThreadProcessId(hwnd, &mut pid) != 0 && pid == GetCurrentProcessId()
+    }
+}
+
 /// A layered popup plus the surface that paints it.
 #[derive(Debug)]
 pub struct Overlay {
@@ -183,6 +203,7 @@ impl Overlay {
             Kind::Panel => (OVERLAY_CLASS, w!("Rocky asks")),
             Kind::Prop => (OVERLAY_CLASS, w!("Xenonite")),
             Kind::Ship => (OVERLAY_CLASS, w!("Blip-A")),
+            Kind::Activity => (OVERLAY_CLASS, w!("Rocky's things")),
             _ => (OVERLAY_CLASS, w!("RockyPet")),
         };
         Self {

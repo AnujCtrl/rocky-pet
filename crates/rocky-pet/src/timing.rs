@@ -1,5 +1,6 @@
 //! The shell's clocks: monotonic `dt_ms` for `Input::Tick` (clamped so a suspended PC does
-//! not teleport Rocky), wall-clock `now_ms`, and timer intervals. Platform-neutral.
+//! not teleport Rocky), wall-clock `now_ms`, the local time zone's offset, and timer
+//! intervals. Platform-neutral.
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,6 +16,10 @@ pub const POLL_MS: u32 = 1000;
 
 /// How often the overlay windows re-assert `HWND_TOPMOST`.
 pub const TOPMOST_EVERY_POLLS: u32 = 2;
+
+/// How often the time zone is read again (daylight saving may begin while he is running;
+/// `WM_TIMECHANGE` usually tells first).
+pub const TIME_ZONE_EVERY_POLLS: u32 = 60;
 
 /// Monotonic tick deltas from `Instant`s.
 #[derive(Clone, Copy, Debug, Default)]
@@ -60,6 +65,31 @@ pub fn unix_ms(t: SystemTime) -> u64 {
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Which of its two biases a time zone is using (`GetTimeZoneInformation`'s result).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Season {
+    /// The zone never changes its clocks; only the base bias counts.
+    Fixed,
+    Standard,
+    Daylight,
+}
+
+/// Local time minus UTC in minutes, from a `TIME_ZONE_INFORMATION`. Windows' biases are the
+/// other way round: UTC = local time + `bias` + the season's own bias.
+pub const fn utc_offset_minutes(
+    season: Season,
+    bias: i32,
+    standard_bias: i32,
+    daylight_bias: i32,
+) -> i32 {
+    let extra = match season {
+        Season::Fixed => 0,
+        Season::Standard => standard_bias,
+        Season::Daylight => daylight_bias,
+    };
+    -(bias + extra)
+}
+
 /// A seed for `Pet::new` that differs between runs.
 pub fn seed(t: SystemTime, pid: u32) -> u64 {
     let ns = t
@@ -100,6 +130,18 @@ mod tests {
         assert_eq!(interval_ms(0), 1000);
         assert_eq!(interval_ms(60), 16);
         assert_eq!(interval_ms(5000), 1);
+    }
+
+    #[test]
+    fn utc_offsets() {
+        // India: UTC+5:30, no daylight saving.
+        assert_eq!(utc_offset_minutes(Season::Fixed, -330, 0, -60), 330);
+        // New York: UTC-5, UTC-4 in summer.
+        assert_eq!(utc_offset_minutes(Season::Standard, 300, 0, -60), -300);
+        assert_eq!(utc_offset_minutes(Season::Daylight, 300, 0, -60), -240);
+        // Lord Howe Island moves its clocks by half an hour.
+        assert_eq!(utc_offset_minutes(Season::Daylight, -630, 0, -30), 660);
+        assert_eq!(utc_offset_minutes(Season::Standard, 0, 0, -60), 0);
     }
 
     #[test]

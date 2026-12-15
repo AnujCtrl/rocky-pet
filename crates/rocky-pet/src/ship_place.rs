@@ -5,8 +5,12 @@
 //! Rocky (or mid-screen while he is hidden), keeps enough room above its roof for him to
 //! stand on it (the core's `roof_for` rule), and stays inside the work area. A dragged
 //! hull is clamped into the work area of the monitor under the cursor.
+//!
+//! Everything here is about the whole window. The roof he stands on is the bronze deck
+//! [`ROOF_Y_1X`] below its top edge (`ShipView::roof_rect_local`).
 
 use rocky_core::body::physics::HEAD_ROOM_1X;
+use rocky_core::gfx::ship::ROOF_Y_1X;
 use rocky_core::{IRect, IVec2, Monitor};
 
 /// Rocky's walking lane under the hull, 1x px: his height above his feet plus a little air.
@@ -27,7 +31,7 @@ pub fn open_rect(size: IVec2, near_x: Option<i32>, mon: &Monitor, scale: u32) ->
     let s = scale.max(1) as i32;
     let x = near_x.unwrap_or(work.left + work.width() / 2);
     let desired_top = work.bottom - LANE_1X * s - size.y;
-    let highest_top = (mon.bounds.top + ROOF_HEAD_ROOM_1X * s).max(work.top);
+    let highest_top = (mon.bounds.top + (ROOF_HEAD_ROOM_1X - ROOF_Y_1X) * s).max(work.top);
     let top = desired_top.max(highest_top);
     IRect::from_pos_size(IVec2::new(x - size.x / 2, top), size).clamp_inside(&work)
 }
@@ -45,6 +49,7 @@ pub fn reopen_rect(rect: IRect, work: IRect) -> IRect {
 
 #[cfg(test)]
 mod tests {
+    use rocky_core::gfx::ShipView;
     use rocky_core::gfx::ship::{SHIP_H_1X, SHIP_W_1X};
 
     use super::*;
@@ -55,11 +60,11 @@ mod tests {
         IVec2::new(SHIP_W_1X * scale as i32, SHIP_H_1X * scale as i32)
     }
 
-    /// The core's `roof_for` head-room and above-the-floor rules.
+    /// The core's `roof_for` head-room and above-the-floor rules, for the deck of window `r`.
     fn roof_usable(r: IRect, mon: &Monitor, scale: u32) -> bool {
         let s = scale as f32;
-        r.top as f32 - HEAD_ROOM_1X * s >= mon.bounds.top as f32
-            && r.top as f32 <= mon.floor_y() as f32 - 12.0 * s
+        let roof = (r.top + ShipView::new(scale).roof_rect_local().top) as f32;
+        roof - HEAD_ROOM_1X * s >= mon.bounds.top as f32 && roof <= mon.floor_y() as f32 - 12.0 * s
     }
 
     #[test]
@@ -74,7 +79,7 @@ mod tests {
         );
         assert!(FHD.work.contains_rect(&r));
         assert!(roof_usable(r, &FHD, 2));
-        // Rocky (128 px tall at 2x) fits under the hull.
+        // Rocky (88 px tall at 2x) fits under the hull.
         assert!(FHD.work.bottom - r.bottom > HEAD_ROOM_1X as i32 * 2);
     }
 
@@ -103,22 +108,27 @@ mod tests {
 
     #[test]
     fn short_screens_trade_the_lane_for_roof_head_room() {
-        // 1280x720 with a 40 px taskbar: the full lane would push the roof off the top.
+        // 1280x720 with a 40 px taskbar still has room for everything.
         let laptop = Monitor::with_bottom_taskbar(IRect::from_xywh(0, 0, 1280, 720), 40, 96);
         let r = open_rect(hull(2), Some(640), &laptop, 2);
-        assert!(laptop.work.contains_rect(&r));
+        assert_eq!(r.bottom, laptop.work.bottom - LANE_1X * 2);
         assert!(roof_usable(r, &laptop, 2), "{r:?}");
-        assert_eq!(r.top, ROOF_HEAD_ROOM_1X * 2);
-        assert!(r.bottom < laptop.work.bottom, "still above the taskbar");
+        // 1024x600: the full lane would push the roof too close to the top.
+        let netbook = Monitor::with_bottom_taskbar(IRect::from_xywh(0, 0, 1024, 600), 40, 96);
+        let r = open_rect(hull(2), Some(512), &netbook, 2);
+        assert!(netbook.work.contains_rect(&r));
+        assert!(roof_usable(r, &netbook, 2), "{r:?}");
+        assert_eq!(r.top + ROOF_Y_1X * 2, ROOF_HEAD_ROOM_1X * 2);
+        assert!(r.bottom < netbook.work.bottom, "still above the taskbar");
     }
 
     #[test]
     fn a_hull_bigger_than_the_screen_aligns_to_the_work_area() {
         let tiny = Monitor::with_bottom_taskbar(IRect::from_xywh(0, 0, 640, 480), 0, 96);
-        let r = open_rect(hull(2), Some(320), &tiny, 2);
-        assert_eq!(r.size(), hull(2));
+        let r = open_rect(hull(1), Some(320), &tiny, 1);
         assert!(tiny.work.contains_rect(&r), "{r:?}");
-        let huge = open_rect(hull(4), Some(320), &tiny, 4);
+        let huge = open_rect(hull(2), Some(320), &tiny, 2);
+        assert_eq!(huge.size(), hull(2));
         assert_eq!(
             huge.top_left(),
             IVec2::ZERO,

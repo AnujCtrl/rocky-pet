@@ -15,10 +15,12 @@ use std::ptr::null_mut;
 use std::time::{Instant, SystemTime};
 
 use rocky_core::anim::{head_anchor, sprite_rect};
+use rocky_core::gfx::activity_view::{clip_below, render_activity};
+use rocky_core::gfx::bubble::ROCKY_BODY_SPAN_1X;
 use rocky_core::gfx::{render_prop, render_rocky_fx};
 use rocky_core::{
-    AnimClock, AnimKey, Canvas, Frame, IRect, IVec2, Input, Monitor, Output, PanelModel, Pet, Prop,
-    Settings, Sprites,
+    ActivityScene, AnimClock, AnimKey, Canvas, Frame, IRect, IVec2, Input, Monitor, Output,
+    PanelModel, Pet, Prop, Settings, Sprites,
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::UI::Controls::{
@@ -31,7 +33,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     MA_NOACTIVATE, MSG, PBT_APMRESUMEAUTOMATIC, PostMessageW, PostQuitMessage, SPI_SETWORKAREA,
     SetTimer, TranslateMessage, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE,
     WM_DPICHANGED, WM_ENDSESSION, WM_HOTKEY, WM_MOUSEACTIVATE, WM_POWERBROADCAST,
-    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER,
+    WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
 };
 
 use super::audio_out::{AudioCmd, AudioOut};
@@ -41,7 +43,9 @@ use super::settings_dlg::SettingsDlg;
 use super::ship_win::ShipWin;
 use super::single_instance::{self, Instance};
 use super::tray::{self, Tray};
-use super::util::{cursor_pos, debug_log, loword, wparam_point};
+use super::util::{
+    cursor_if_known, cursor_pos, debug_log, loword, primary_button, utc_offset_min, wparam_point,
+};
 use super::windows::{
     self as wins, Kind, Overlay, WM_APP_REFRESH_MONITORS, WM_APP_SHOW, WM_APP_TRAY,
 };
@@ -52,9 +56,11 @@ use crate::gesture::Gesture;
 use crate::menu_model::{self, TrayState};
 use crate::persist::{self, DataPaths, Store};
 use crate::petting::StrokeDetector;
+use crate::pointer::{Button, CursorWatch, KnockDetector, knock_spot};
 use crate::screen::{FALLBACK_MONITOR, monitor_at, scale_at};
 use crate::timing::{
-    DEFAULT_TICK_HZ, POLL_MS, TOPMOST_EVERY_POLLS, TickClock, interval_ms, seed, unix_ms,
+    DEFAULT_TICK_HZ, POLL_MS, TIME_ZONE_EVERY_POLLS, TOPMOST_EVERY_POLLS, TickClock, interval_ms,
+    seed, unix_ms,
 };
 
 /// `SetTimer` ids on the controller.
@@ -66,6 +72,10 @@ const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 
 /// Retry adding the tray icon this often (in polls) while Explorer is not there.
 const TRAY_RETRY_POLLS: u32 = 10;
+
+/// A click on the taskbar brings it in front of the overlays; this long (ms) after a knock
+/// they are put back on top, so that the hatch he opens there is seen.
+const KNOCK_RESTACK_MS: u64 = 120;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -100,16 +110,29 @@ pub enum Reply {
     Menu(IVec2),
 }
 
+/// What one picture of Rocky shows, to skip identical repaints.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Painted {
+    /// The sprite frame, by address.
+    frame: *const Frame,
+    scale: u32,
+    glow: bool,
+    /// The window row from which on he is cut off (inside a floor hatch).
+    cut: Option<i32>,
+}
+
 /// Rocky's own window.
 pub struct RockyWin {
     pub win: Overlay,
     pub(super) canvas: Canvas,
     clock: AnimClock,
-    /// Last frame drawn (by address), its scale and glow, to skip identical repaints
-    /// (never skipped while sparkles twinkle).
-    last: Option<(*const Frame, u32, bool)>,
+    /// The last picture drawn (repainted anyway while sparkles twinkle).
+    last: Option<Painted>,
     /// The animation frame on screen, to redraw it at once when only the glow changes.
     shown: Option<(AnimKey, u32)>,
+    /// `ActivityScene::rocky_clip_y`: he is climbing through a hatch in the taskbar, and
+    /// nothing of him is drawn from this screen row down.
+    pub clip_y: Option<i32>,
     /// The golden drop-hover glow: a panel chip is being dragged over Rocky.
     pub glow: bool,
     /// Warm-petting sparkles, 0.0 (off) ..= 1.0 (`Output::SetPetSparkle`).
@@ -128,10 +151,16 @@ pub struct Stats {
     /// `UpdateLayeredWindow` repaints of Rocky that succeeded / failed.
     pub presents: u64,
     pub present_failures: u64,
-    /// Title-bar drag steps of the ship window (each one a `ShipMoved`).
+    /// Drag steps of the ship window (each one a `ShipMoved`).
     pub ship_moves: u64,
     /// `RockyPetStroke`s sent.
     pub pet_strokes: u64,
+    /// Activity scenes shown / failed to show.
+    pub scenes: u64,
+    pub scene_failures: u64,
+    /// `CursorMoved`s and `TaskbarKnock`s sent.
+    pub cursor_moves: u64,
+    pub knocks: u64,
 }
 
 /// The speech bubble.
@@ -155,6 +184,9 @@ pub struct App {
     pub bubble: BubbleWin,
     pub panel: PanelWin,
     pub prop: Overlay,
+    /// The things of the activity Rocky is busy with (`Output::ShowActivity`): one
+    /// click-through window directly above him.
+    pub activity: Overlay,
     /// Rocky's ship *Blip-A* (see `ship_win.rs`).
     pub ship: ShipWin,
     pub tray: Tray,
@@ -171,6 +203,10 @@ pub struct App {
     taskbar_created: u32,
     epoch: Instant,
     polls: u32,
+    cursor: CursorWatch,
+    knocks: KnockDetector,
+    /// When (`mono_ms`) to put the overlays back on top after a knock.
+    restack_due: Option<u64>,
     pub stats: Stats,
 }
 
@@ -221,6 +257,7 @@ impl App {
                 clock: AnimClock::new(),
                 last: None,
                 shown: None,
+                clip_y: None,
                 glow: false,
                 sparkle: 0.0,
                 foot: IVec2::ZERO,
@@ -236,6 +273,7 @@ impl App {
             },
             panel: PanelWin::new(ctl),
             prop: Overlay::new(Kind::Prop, ctl),
+            activity: Overlay::new(Kind::Activity, ctl),
             ship: ShipWin::new(ctl),
             tray,
             tray_state: TrayState::default(),
@@ -251,12 +289,16 @@ impl App {
             taskbar_created: tray::taskbar_created_message(),
             epoch: Instant::now(),
             polls: 0,
+            cursor: CursorWatch::new(),
+            knocks: KnockDetector::new(),
+            restack_due: None,
             stats: Stats::default(),
         })
     }
 
-    /// Send the monitors and the fullscreen state, then start the timers.
+    /// Send the time zone, the monitors and the fullscreen state, then start the timers.
     pub fn start(&mut self) {
+        self.refresh_time_zone();
         // The core's first tick sends the master volume; mute is the mixer's own switch.
         self.audio.send(AudioCmd::SetMuted(self.settings.muted));
         self.refresh_monitors(true);
@@ -290,6 +332,7 @@ impl App {
             self.panel.win.hwnd,
             self.panel.ghost.hwnd,
             self.prop.hwnd,
+            self.activity.hwnd,
             // An open Blip-A in front must never count as a fullscreen app.
             self.ship.win.hwnd,
         ];
@@ -314,6 +357,7 @@ impl App {
         }
         out.clear();
         self.out = out;
+        self.sync_rocky_clip();
     }
 
     /// Apply one core output.
@@ -380,9 +424,8 @@ impl App {
             Output::UpdateShip(model) => self.update_ship(model),
             Output::HideShip => self.hide_ship(),
             Output::SetPetSparkle(level) => self.set_pet_sparkle(level),
-            // No activity window yet: `gfx::activity_view::render_activity` draws the scene
-            // for one directly above Rocky's window (see `rocky_core::mind::activities`).
-            Output::ShowActivity(_) | Output::HideActivity => {}
+            Output::ShowActivity(scene) => self.show_activity(&scene),
+            Output::HideActivity => self.hide_activity(),
         }
     }
 
@@ -405,23 +448,49 @@ impl App {
         let rect = sprite_rect(pos, scale);
         // Rocky can also walk under a chip that is held still.
         let glow = self.drop_glow_over(rect);
-        let frame = self.sprites.frame(anim, step);
-        let key = (frame as *const Frame, scale, glow);
-        let sparkle = self.rocky.sparkle;
-        // Sparkles twinkle and drift with time: repaint every tick while there are any.
-        if self.rocky.last != Some(key) || !self.rocky.win.visible || sparkle > 0.0 {
-            render_rocky_fx(frame, scale, glow, sparkle, now, &mut self.rocky.canvas);
-            let ok = self.rocky.win.present(&self.rocky.canvas, rect.top_left());
-            self.count_present(ok);
-            self.rocky.last = ok.then_some(key);
-        } else {
-            self.rocky.win.move_to(rect.top_left());
-        }
+        let key = Painted {
+            frame: self.sprites.frame(anim, step),
+            scale,
+            glow,
+            cut: cut_row(rect, self.rocky.clip_y),
+        };
         self.rocky.shown = Some((anim, step));
         self.rocky.glow = glow;
         self.rocky.foot = pos;
         self.rocky.scale = scale;
+        let appears = !self.rocky.win.visible;
+        // Sparkles twinkle and drift with time: repaint every tick while there are any.
+        if self.rocky.last != Some(key) || appears || self.rocky.sparkle > 0.0 {
+            self.paint_rocky(rect, now);
+        } else {
+            self.rocky.win.move_to(rect.top_left());
+        }
+        if appears {
+            self.restack();
+        }
         self.follow_bubble();
+    }
+
+    /// Draw the current frame (`shown`) with the current glow, sparkles and clip at `rect`,
+    /// in one `UpdateLayeredWindow`.
+    fn paint_rocky(&mut self, rect: IRect, now: u64) {
+        let Some((anim, step)) = self.rocky.shown else {
+            return;
+        };
+        let (scale, glow) = (self.rocky.scale, self.rocky.glow);
+        let frame = self.sprites.frame(anim, step);
+        let key = Painted {
+            frame,
+            scale,
+            glow,
+            cut: cut_row(rect, self.rocky.clip_y),
+        };
+        let canvas = &mut self.rocky.canvas;
+        render_rocky_fx(frame, scale, glow, self.rocky.sparkle, now, canvas);
+        clip_below(canvas, rect, self.rocky.clip_y);
+        let ok = self.rocky.win.present(canvas, rect.top_left());
+        self.count_present(ok);
+        self.rocky.last = ok.then_some(key);
     }
 
     fn count_present(&mut self, ok: bool) {
@@ -464,54 +533,82 @@ impl App {
         self.repaint_rocky();
     }
 
-    /// Redraw the animation frame on screen with the current glow and sparkles.
+    /// Redraw the animation frame on screen with the current glow, sparkles and clip.
     fn repaint_rocky(&mut self) {
-        let Some((anim, step)) = self.rocky.shown.filter(|_| self.rocky.win.visible) else {
-            return;
-        };
-        let now = self.mono_ms();
-        let (frame, scale) = (self.sprites.frame(anim, step), self.rocky.scale);
-        let key = (frame as *const Frame, scale, self.rocky.glow);
-        render_rocky_fx(
-            frame,
-            scale,
-            self.rocky.glow,
-            self.rocky.sparkle,
-            now,
-            &mut self.rocky.canvas,
-        );
-        let at = self.rocky.win.rect.top_left();
-        let ok = self.rocky.win.present(&self.rocky.canvas, at);
-        self.count_present(ok);
-        self.rocky.last = ok.then_some(key);
+        if self.rocky.win.visible {
+            self.paint_rocky(self.rocky.win.rect, self.mono_ms());
+        }
+    }
+
+    /// A scene may come or go without a new picture of Rocky (the human calls him out of the
+    /// taskbar, say): once all outputs are applied, what is on screen has to match its clip.
+    fn sync_rocky_clip(&mut self) {
+        let cut = cut_row(self.rocky.win.rect, self.rocky.clip_y);
+        if self.rocky.last.is_some_and(|p| p.cut != cut) {
+            self.repaint_rocky();
+        }
     }
 
     fn show_bubble(&mut self, text: String, anchor: IVec2) {
         let scale = scale_at(&self.monitors, anchor, self.settings.scale_override);
         let work = monitor_at(&self.monitors, anchor).work;
+        // Where the core has him now: his window moves at the end of this tick.
+        let foot = self.pet.body().pose().0.round();
+        let follows = self.rocky.win.visible && self.pet.bubble_follows();
         self.bubble.anchor = anchor;
-        self.bubble.follow = self
-            .rocky
-            .win
-            .visible
-            .then(|| anchor - head_anchor(self.rocky.foot, self.rocky.scale));
-        let placed = self.bubble.placer.place(&text, scale, anchor, work);
+        self.bubble.follow = follows.then(|| anchor - head_anchor(foot, scale));
+        let mut span = ROCKY_BODY_SPAN_1X * scale as i32;
+        if follows {
+            span = span.max(foot.y - anchor.y);
+        }
+        let appears = !self.bubble.win.visible;
+        let placed = self.bubble.placer.place(&text, scale, anchor, span, work);
         present_bubble(&mut self.bubble.win, placed);
+        if appears {
+            self.restack();
+        }
     }
 
     pub(super) fn follow_bubble(&mut self) {
         if let Some(offset) = self.bubble.follow
             && self.bubble.win.visible
+            && self.pet.bubble_follows()
         {
             let anchor = head_anchor(self.rocky.foot, self.rocky.scale) + offset;
             if anchor != self.bubble.anchor {
                 self.bubble.anchor = anchor;
+                let span = self.rocky.foot.y - anchor.y;
                 let work = monitor_at(&self.monitors, anchor).work;
-                if let Some(placed) = self.bubble.placer.follow(anchor, work) {
+                if let Some(placed) = self.bubble.placer.follow(anchor, span, work) {
                     present_bubble(&mut self.bubble.win, placed);
                 }
             }
         }
+    }
+
+    /// `Output::ShowActivity`: the scene, carried item included, in one `UpdateLayeredWindow`
+    /// directly above Rocky. It arrives before this tick's `MoveAndRender`, which then draws
+    /// him with the scene's clip.
+    fn show_activity(&mut self, scene: &ActivityScene) {
+        self.rocky.clip_y = scene.rocky_clip_y;
+        let scale = self.pet.body().scale().max(1);
+        let (canvas, rect) = render_activity(scene, scale);
+        let appears = !self.activity.visible;
+        if self.activity.present(&canvas, rect.top_left()) {
+            self.stats.scenes += 1;
+            if appears {
+                self.restack();
+            }
+        } else {
+            self.stats.scene_failures += 1;
+            self.activity.hide();
+        }
+    }
+
+    /// `Output::HideActivity`: the stage is empty and Rocky is whole again.
+    fn hide_activity(&mut self) {
+        self.rocky.clip_y = None;
+        self.activity.hide();
     }
 
     fn show_prop(&mut self, prop: Prop) {
@@ -534,6 +631,7 @@ impl App {
         let scale = scale_at(&self.monitors, model.anchor, self.settings.scale_override);
         let work = monitor_at(&self.monitors, model.anchor).work;
         self.panel.open(model, scale, work);
+        self.restack();
         self.sync_drop_glow();
         self.hotkeys.set_escape(self.ctl, true);
     }
@@ -589,7 +687,12 @@ impl App {
             WM_POWERBROADCAST if wp == PBT_APMRESUMEAUTOMATIC as usize => {
                 // Back from sleep: the first tick after resume starts from dt = 0.
                 self.clock.reset();
+                self.refresh_time_zone();
                 Reply::Ret(1)
+            }
+            WM_TIMECHANGE => {
+                self.refresh_time_zone();
+                Reply::Ret(0)
             }
             WM_QUERYENDSESSION => Reply::Ret(1),
             WM_ENDSESSION => {
@@ -614,9 +717,54 @@ impl App {
 
     fn on_tick(&mut self) {
         self.stats.ticks += 1;
+        self.watch_pointer(cursor_if_known(), self.mono_ms(), primary_button);
         let dt_ms = self.clock.advance(Instant::now());
         let now_ms = unix_ms(SystemTime::now());
         self.feed(Input::Tick { dt_ms, now_ms });
+    }
+
+    /// What Rocky notices of the mouse elsewhere on the desktop, once per tick: the cursor
+    /// at `at` (throttled `CursorMoved`s) and clicks on the taskbar or on something of the
+    /// current activity (`TaskbarKnock`). `button` is only asked for over one of those, and
+    /// not over our own windows: a click on Rocky is a `RockyClick`.
+    pub(super) fn watch_pointer(
+        &mut self,
+        at: Option<IVec2>,
+        now: u64,
+        button: impl FnOnce() -> Button,
+    ) {
+        if let Some(p) = at {
+            if self.cursor.poll(p, now) {
+                self.stats.cursor_moves += 1;
+                self.feed(Input::CursorMoved { pos: p.as_vec2() });
+            }
+            let on_spot = self.pet.is_visible() && self.is_knock_spot(p) && !wins::is_ours_at(p);
+            if self.knocks.poll(on_spot, button) {
+                self.stats.knocks += 1;
+                self.restack_due = Some(now + KNOCK_RESTACK_MS);
+                self.feed(Input::TaskbarKnock { pos: p.as_vec2() });
+            }
+        }
+        if self.restack_due.is_some_and(|due| now >= due) {
+            self.restack_due = None;
+            self.restack();
+        }
+    }
+
+    fn is_knock_spot(&self, p: IVec2) -> bool {
+        let mon = monitor_at(&self.monitors, p);
+        let scale = mon.sprite_scale(self.settings.scale_override);
+        // A scene with nothing to see yet is a single transparent pixel.
+        let stage = Some(self.activity.rect).filter(|r| self.activity.visible && r.area() > 1);
+        knock_spot(p, &mon, scale, stage, self.pet.activity().is_some())
+    }
+
+    /// Tell the core the local time zone (for the base-6 clock and the night watch).
+    fn refresh_time_zone(&mut self) {
+        match utc_offset_min() {
+            Some(minutes) => self.pet.set_utc_offset_minutes(minutes),
+            None => debug_log("GetTimeZoneInformation failed; keeping the last time zone"),
+        }
     }
 
     fn on_poll(&mut self) {
@@ -633,15 +781,21 @@ impl App {
         if self.polls.is_multiple_of(TOPMOST_EVERY_POLLS) && !self.exiting {
             self.restack();
         }
+        if self.polls.is_multiple_of(TIME_ZONE_EVERY_POLLS) {
+            self.refresh_time_zone();
+        }
         if !self.tray.added && self.polls.is_multiple_of(TRAY_RETRY_POLLS) {
             self.tray.add();
         }
     }
 
-    /// Re-assert z-order: Rocky topmost, the prop just under him, bubble/panel/ghost above.
-    fn restack(&self) {
+    /// Re-assert z-order: Rocky topmost, the prop just under him, the activity just above
+    /// him, then the bubble, the panel and its ghost. Also run when one of them appears: a
+    /// window that was hidden comes back wherever it was in the stack.
+    pub(super) fn restack(&self) {
         self.rocky.win.restack(None);
         self.prop.restack(Some(self.rocky.win.hwnd));
+        self.activity.restack(None);
         self.bubble.win.restack(None);
         self.panel.win.restack(None);
         self.panel.ghost.restack(None);
@@ -713,6 +867,7 @@ impl App {
         self.rocky.win.destroy();
         self.bubble.win.destroy();
         self.prop.destroy();
+        self.activity.destroy();
         self.audio.shutdown();
         // SAFETY: our controller; its WM_DESTROY posts WM_QUIT.
         unsafe { DestroyWindow(self.ctl) };
@@ -725,9 +880,16 @@ impl App {
             Kind::Panel => self.on_panel(msg, wp, lp),
             Kind::Settings => self.on_settings(hwnd, msg, wp, lp),
             Kind::Ship => self.on_ship(msg, wp, lp),
-            Kind::Bubble | Kind::Prop | Kind::Ghost => Reply::Default,
+            Kind::Bubble | Kind::Prop | Kind::Ghost | Kind::Activity => Reply::Default,
         }
     }
+}
+
+/// The row of a window at `rect` from which on the screen rows at and below `clip_y` are cut
+/// off (`None` when all of it is visible).
+fn cut_row(rect: IRect, clip_y: Option<i32>) -> Option<i32> {
+    let row = clip_y?.saturating_sub(rect.top).max(0);
+    (row < rect.height()).then_some(row)
 }
 
 /// Show a placed bubble: paint it when its image changed (or the window was hidden),
@@ -754,7 +916,10 @@ pub fn route(kind: Option<Kind>, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             unsafe { PostQuitMessage(0) };
             return 0;
         }
-        (Kind::Rocky | Kind::Panel | Kind::Bubble | Kind::Prop | Kind::Ghost, WM_MOUSEACTIVATE) => {
+        (
+            Kind::Rocky | Kind::Panel | Kind::Bubble | Kind::Prop | Kind::Ghost | Kind::Activity,
+            WM_MOUSEACTIVATE,
+        ) => {
             return MA_NOACTIVATE as LRESULT;
         }
         _ => {}

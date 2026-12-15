@@ -635,6 +635,12 @@ impl<B: PetBody> Pet<B> {
         self.director.current()
     }
 
+    /// His speech bubble belongs over his head and moves with him. Not while he talks from
+    /// inside the taskbar: then it stays where his voice came from.
+    pub fn bubble_follows(&self) -> bool {
+        self.director.speaks_from().is_none()
+    }
+
     /// Dominoes standing on the taskbar.
     pub fn dominoes(&self) -> usize {
         self.director.dominoes()

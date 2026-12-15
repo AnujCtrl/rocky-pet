@@ -8,13 +8,14 @@
 //! |---|---|
 //! | [`cli`] | flags: `--autostart`, `--selftest`, `--version`, `--help`; the Run-key command |
 //! | [`persist`] | settings/state JSON on disk: atomic writes, debounced saves, legacy migration |
-//! | [`timing`] | tick deltas (clamped), timer periods, wall clock, run seed |
+//! | [`timing`] | tick deltas (clamped), timer periods, wall clock, time zone offset, run seed |
 //! | [`gesture`] | click-versus-drag with the `SM_CXDRAG` threshold |
 //! | [`menu_model`] | the shared tray / right-click menu and the tray tooltip |
 //! | [`screen`] | monitor lookup, per-monitor sprite scale, the fullscreen rect rule |
 //! | [`bubble_place`] | speech-bubble placement (W3's `place_bubble`, memoised while following) |
 //! | [`ship_place`] | where the *Blip-A* ship window opens and how a drag keeps it on screen |
 //! | [`petting`] | hover-petting: cursor travel over Rocky -> throttled `RockyPetStroke`s |
+//! | [`pointer`] | the cursor elsewhere: throttled `CursorMoved`s, `TaskbarKnock`s |
 //! | [`crashlog`] | `crash.log` entry format |
 //! | [`selftest_core`] | the `--selftest` report and headless rocky-core checks |
 //!
@@ -38,6 +39,8 @@ mod menu_model;
 mod persist;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod petting;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pointer;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod screen;
 #[cfg_attr(not(windows), allow(dead_code))]
