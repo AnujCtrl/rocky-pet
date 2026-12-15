@@ -192,4 +192,4 @@ run with `just pytest`.
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
