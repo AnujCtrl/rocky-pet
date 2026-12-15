@@ -1,9 +1,10 @@
 # Rocky Desktop Pet
 
 Rocky from **Project Hail Mary** as a tiny native Windows desktop pet. He scuttles along
-your taskbar in movie-accurate pixel art, lives aboard his ship *Blip-A* with a trophy
-shelf you fill together, builds Xenonite ladders and ziplines, asks you questions, accepts
-gifts, keeps you company through focus sprints, and talks in musical chords.
+your taskbar in bold 2D pixel art drawn from the movie's own figure, lives aboard his ship
+*Blip-A* with six trophies you collect together, builds Xenonite ladders and ziplines,
+climbs into your taskbar to see what is in there, asks you questions, accepts gifts, keeps
+you company through focus sprints, and talks in musical chords.
 
 > "Good good good! You are best human! I know many human. Just you. But you are best!"
 
@@ -24,27 +25,54 @@ Every release binary ships with a `.sha256` file. Settings and progress live in
 
 ## What Rocky does
 
-### *Blip-A*: Rocky's ship hub and trophy shelf
-Open **Blip-A** from the tray menu (or Rocky's right-click menu): a pixel-art obsidian hull
-with Xenonite-teal and amber trim that floats just above your taskbar.
+### *Blip-A*: Rocky's ship hub
+Open **Blip-A** from the tray menu (or Rocky's right-click menu). The window *is* the ship:
+bronze fin-towers, golden filament wings to the left and right, and nothing else. About half
+of its rectangle is empty, and clicks there go straight through to your desktop.
 
-- **Status strip**: your bond tier and progress bar, favourite gifts found, best trivia
-  streak, and the running focus sprint.
-- **Trophy shelf**: six collectible trophies (Astrophage Vial, Xenonite Prism, Tape
-  Measure, Hail Mary Model, Friendship Badge, Eridian Star Chart). Locked ones are "???"
-  silhouettes; hover one to see how to earn it, click one and Rocky tells you about it.
-- **Action bar**: *Call Rocky* (he builds a ladder and climbs onto the hull roof), *Focus*,
-  *Gift*, *Settings*, *Minimize*.
-- **It is a real window**: drag it by the title bar (Rocky rides along on the roof), and it
-  stays on screen. `[–]`, `[×]`, `Esc` or Alt+F4 tuck it back into the tray, and a Rocky
-  perched on the roof drops back onto the taskbar.
+- **Six hexagonal Xenonite pods**, one collectible trophy each (Astrophage Vial, Xenonite
+  Prism, Tape Measure, Hail Mary Model, Friendship Badge, Eridian Star Chart). Locked ones
+  are dark silhouettes; hover one to see how to earn it, click one and Rocky tells you about
+  it.
+- **The hub** in the middle shows your bond tier and progress, the favourite gifts found,
+  and the name and quote of the trophy under the cursor. Its buttons: *Call* (he builds a
+  ladder and climbs onto the bronze deck), *Focus*, *Gift*, *Set* (settings), *Min*.
+- **Drag it by any bare piece of hull**; Rocky rides along on the deck, and the ship stays on
+  screen. The two crystals `[–]` and `[×]`, `Esc` or Alt+F4 tuck it back into the tray, and a
+  Rocky perched on the deck drops back onto the taskbar.
+
+### Twelve things Rocky gets up to
+Every few minutes, when nobody needs him, Rocky plays. Nothing pops out of thin air: he
+fetches his things from the ship or from a hatch he cuts into your taskbar, sets them up,
+performs, and packs everything away again. *Do Something Fun!* in the menu starts a random
+one right away.
+
+| | |
+|---|---|
+| **Crawlspace inspection** | climbs *into* the taskbar and pops up wherever you knock, with what he found in there |
+| **Domino line** | sets up one domino every few focus minutes; the break topples the line into a bell |
+| **First contact** | mimics your resting cursor, then gives it a tiny gift capsule |
+| **Pressure-ball bowling** | six pins, one ball, and you may throw Rocky |
+| **Private lunch** | behind a Xenonite screen. No peeking! |
+| **Base-six clock** | shows your local time the way an Eridian would |
+| **Taskbar jam** | a five-limb claw solo that answers your clicks in harmony |
+| **Sonar ping** | maps your desktop by echolocation |
+| **Ship fishing** | lowers a chain from the deck and reels up whatever bites; try your cursor |
+| **Tethered hull walk** | tightens five bolts on the outside of *Blip-A* |
+| **Valet parking** | marshals the ship after you moved it, and grades the landing |
+| **Night watch** | blanket, lantern, and a quiet watch beside your cursor, late at night |
+
+Knock on the taskbar three times to send him into the crawlspace yourself. His things are
+drawn in a fully click-through window: they never catch a click, and the taskbar under them
+keeps working.
 
 ### Gravity, ladders and ziplines
 Rocky walks the taskbar with real gravity: throw him and he falls, bounces and lands; drop
-him on the ship and he lands on its roof. He builds **Xenonite ladders** to climb aboard
+him on the ship and he lands on its deck. He builds **Xenonite ladders** to climb aboard
 (with Blip-A open he also visits it on his own now and then) and rides **ziplines**
-across the screen (*Build a Xenonite stunt* in the menu). The props are fully
-click-through, so they never get in your way. Prefer the original diagonal bounce?
+across the screen (*Build a Xenonite stunt* in the menu), with proper hand-over-hand
+climbing and hanging animations. The props are fully click-through, so they never get in
+your way. Prefer the original diagonal bounce?
 Switch on **Free roam**.
 
 ### Tactile petting
@@ -61,7 +89,7 @@ with a swelling chord, and gold and verdigris sparkles twinkle around him.
 
 ### Focus and wellbeing
 **Pomodoro focus sprints** (25/5 minutes by default, all adjustable) with Rocky as your
-co-working buddy, and gentle **hydration / stretch reminders** that never interrupt a
+co-working buddy (and a growing line of dominoes), and gentle **hydration / stretch reminders** that never interrupt a
 sprint. Ignoring him is always fine: he never nags or guilt-trips.
 
 ### Good desktop manners
@@ -69,7 +97,9 @@ Transparent pixels are click-through; Rocky hides on his own while a fullscreen 
 or presentation runs; per-monitor DPI and multi-monitor aware; one instance at a time;
 tray icon with tooltip and menu; a global show/hide hotkey (`Ctrl+Shift+R` by default); a
 native settings window (hotkey, volume, mute, intervals, focus and hydration timers,
-footsteps, pixel scale, launch on startup).
+footsteps, pixel scale, launch on startup). There are no global keyboard or mouse hooks:
+Rocky only looks at where the cursor is, and at the mouse button only while the cursor is on
+the taskbar or on something he is playing with.
 
 ## How to interact
 
@@ -79,34 +109,37 @@ footsteps, pixel scale, launch on startup).
 | Drag him | dangles from your cursor; let go to throw him |
 | Rub the mouse over him | gets petted: happy, then excited, then sparkles |
 | Drag a gift or answer chip onto him | answers / accepts the gift |
-| Right-click him or the tray icon | the menu: pet, ask, gift, jazz hands, stunt, nap, focus, free roam, pause, mute, hide, **Open Blip-A Ship**, settings, quit |
+| Knock (click) three times on the taskbar | climbs in to have a look; knock elsewhere and he pops up there |
+| Right-click him or the tray icon | the menu: pet, ask, gift, jazz hands, stunt, **Do Something Fun!**, nap, focus, free roam, pause, mute, hide, **Open Blip-A Ship**, settings, quit |
 | `Ctrl+Shift+R` | show / hide |
 
 ## How it is built
 
 ```
 crates/rocky-core   the whole pet, platform-neutral and unit-tested on Linux:
-                    physics (gravity, ship roof, ladders, ziplines), mind (brain, bond,
-                    trophies, Pomodoro, content), rendering into premultiplied BGRA
-                    canvases (sprites, bubble, panel, props, the Blip-A ship), audio mixer
+                    physics (gravity, ship deck, ladders, ziplines), mind (brain, bond,
+                    trophies, Pomodoro, activities, content), rendering into premultiplied
+                    BGRA canvases (sprites, bubble, panel, props, activity scenes, the
+                    Blip-A ship), audio mixer
 crates/rocky-pet    RockyPet.exe: the native Win32 shell (windows-sys, no GUI framework):
                     layered windows via UpdateLayeredWindow, tray, hotkey, settings
                     dialog, waveOut audio, autostart, fullscreen probe, --selftest
-assets/             sprite sheets, baked voice clips, content.json, font, icon (embedded)
+assets/             sprite sheets, the ship and its trophies, baked voice clips,
+                    content.json, font, icon (all embedded)
 installer/          Inno Setup script, build.ps1 (build + selftest + package), winget
-tools/              the offline asset pipeline (Blender sprites, voice baking, content)
+tools/              the offline asset pipeline (Blender sprites and ship, voice, content)
 ```
 
 The shell and the core talk through one small protocol (`rocky_core::io`): the shell sends
-`Input`s (ticks, monitors, mouse gestures, menu picks, ship events) and applies the
-`Output`s it gets back (move and draw Rocky, show the bubble / panel / prop / ship, play a
-sound, save state). Everything Rocky shows is drawn by the core; the shell only puts
+`Input`s (ticks, monitors, mouse gestures, the cursor, menu picks, ship events) and applies
+the `Output`s it gets back (move and draw Rocky, show the bubble / panel / prop / activity /
+ship, play a sound, save state). Everything Rocky shows is drawn by the core; the shell only puts
 pixels on screen and turns Win32 messages into inputs. The exe imports only Windows system
 DLLs.
 
 `RockyPet.exe --selftest` boots every OS surface the app uses (layered windows and their
-click-through styles, the Blip-A window end to end, tray, hotkey, audio, persistence, the
-core checks) and exits non-zero on any failure; CI runs it on `windows-latest`.
+click-through styles, the Blip-A window end to end, all twelve activities, tray, hotkey,
+audio, persistence, the core checks) and exits non-zero on any failure; CI runs it on `windows-latest`.
 
 ## Building
 
@@ -132,11 +165,16 @@ The app embeds finished assets; these tools regenerate them. Run them from the r
 then `just test` (golden tests) and `just smoke`.
 
 ```bash
-# Sprites: render the 96x96 pixel-art sheets from the official articulated Rocky STL rig
-# (Blender 5+; STLs in ~/.cache/rocky-pet/rocky-statue-figure-files/... or --stl-dir)
-python3 tools/render_rocky_sprites.py --plan-only     # framing + floor-contact check
-python3 tools/render_rocky_sprites.py --only excited  # one state (~3 s)
-python3 tools/render_rocky_sprites.py                 # every sheet (~30 s)
+# Sprites: the twelve 96x96 sheets in 2D pixel art, seen at eye level (a 6 degree camera),
+# from the official articulated Rocky STL rig. Needs Blender 4.2+ (tested on 5.3) whose
+# Python has SciPy; STLs in ~/.cache/rocky-pet/rocky-statue-figure-files/... or --stl-dir
+python3 tools/render_rocky_sprites.py --check         # only verify the sheets on disk (~1 s)
+python3 tools/render_rocky_sprites.py --plan-only     # framing + floor contact (~20 s)
+python3 tools/render_rocky_sprites.py --only climb    # one state (~20 s)
+python3 tools/render_rocky_sprites.py                 # every sheet (~100 s)
+
+# Ship: the Blip-A hull, its layout JSON and the six trophies, in the same style
+python3 tools/render_blip_a.py                        # --check only verifies the files
 
 # Voice: bake the nine chord clips into assets/sounds/*.wav (deterministic)
 PYTHONPATH=src .venv/bin/python3 tools/bake_sounds.py

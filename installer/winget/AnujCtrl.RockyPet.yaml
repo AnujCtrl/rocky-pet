@@ -15,7 +15,7 @@ PublisherUrl: https://github.com/AnujCtrl
 PublisherSupportUrl: https://github.com/AnujCtrl/rocky-pet/issues
 PackageName: Rocky Pet
 PackageUrl: https://github.com/AnujCtrl/rocky-pet
-License: Proprietary
+License: MIT
 ShortDescription: Rocky from Project Hail Mary as a tiny native Windows desktop pet.
 Description: >-
   A pixel-art Rocky who walks along your taskbar, chats in speech bubbles, plays sounds,
