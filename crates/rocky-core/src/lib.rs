@@ -27,6 +27,7 @@ pub mod io;
 pub mod mind;
 pub mod pet;
 pub mod settings;
+pub mod update;
 
 pub use anim::{
     AnimClock, AnimKey, AnimState, Direction, FOOT_BOTTOM_PAD_1X, HEAD_TOP_PAD_1X, Sound, TILE_PX,
@@ -41,6 +42,7 @@ pub use mind::activities::{
 };
 pub use pet::Pet;
 pub use settings::Settings;
+pub use update::UpdateNews;
 
 /// The crate version, e.g. for `RockyPet.exe --version` and the tray tooltip.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

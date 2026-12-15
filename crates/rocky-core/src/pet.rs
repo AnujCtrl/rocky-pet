@@ -48,6 +48,11 @@
 //!
 //! Whatever needs Rocky more (a click, a drag, a menu item, the settings window, focus)
 //! ends an activity at once; its props fold themselves away (see `leave_activity`).
+//!
+//! # Updates
+//! The shell looks for new releases on its own and silently; `Pet` only passes on the menu's
+//! wish for a check ([`Output::CheckForUpdates`]) and speaks for the answer. The happy line
+//! after an update waits for a moment when Rocky has nothing else to do and nobody focuses.
 
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
@@ -69,7 +74,9 @@ use crate::mind::brain::{
 };
 use crate::mind::companion::{CompanionEvent, CompanionManager, FocusPhase};
 use crate::mind::content::{ContentDb, PresentedQuestion, QuestionCategory, Verdict};
+use crate::mind::updates;
 use crate::settings::Settings;
+use crate::update::UpdateNews;
 
 /// Tick rate while Rocky is awake and visible.
 pub const AWAKE_HZ: u32 = 30;
@@ -112,6 +119,8 @@ const CONTACT_GAP_MS: u32 = 20 * 60_000;
 /// Three knocks this close together (time and px) are an invitation.
 const KNOCK_GAP_MS: u32 = 600;
 const KNOCK_NEAR_PX: f32 = 48.0;
+/// Update news are a little longer than most of what he says.
+const UPDATE_LINE_MS: u32 = 6_000;
 /// `SetPetSparkle` levels are sent in steps of this.
 pub const SPARKLE_STEP: f32 = 0.05;
 
@@ -494,6 +503,9 @@ pub struct Pet<B = Body> {
     cascade_due: Option<bool>,
     contact_gap_ms: u32,
     watch_gap_ms: u32,
+
+    /// [`UpdateNews::Updated`], until there is a good moment to say it.
+    update_pending: Option<UpdateNews>,
 }
 
 impl Pet {
@@ -575,6 +587,7 @@ impl<B: PetBody> Pet<B> {
             cascade_due: None,
             contact_gap_ms: CONTACT_GAP_MS / 4,
             watch_gap_ms: 0,
+            update_pending: None,
         };
         // Trophies earned before they existed (or lost from state.json) come back quietly.
         if !pet.newly_earned_trophies().is_empty() {
@@ -734,6 +747,7 @@ impl<B: PetBody> Pet<B> {
             Input::RockyPetStroke { cursor } => self.pet_stroke(cursor, out),
             Input::CursorMoved { pos } => self.cursor_moved(pos),
             Input::TaskbarKnock { pos } => self.knock(pos, out),
+            Input::UpdateNews(news) => self.update_news(news, out),
         }
         if !self.quitting {
             self.sync(out);
@@ -789,6 +803,7 @@ impl<B: PetBody> Pet<B> {
         self.direct(dt_ms, &body_events, out);
         self.bond.tick(dt_ms);
         self.play_queue(out);
+        self.maybe_tell_update(out);
         self.maybe_start_activity(out);
         self.tick_bubble(dt_ms, out);
         self.sync_prop(out);
@@ -1311,6 +1326,8 @@ impl<B: PetBody> Pet<B> {
                 }
             }
             MenuCmd::OpenShip => self.open_ship(out),
+            MenuCmd::CheckForUpdates => self.check_for_updates(out),
+            MenuCmd::InstallUpdate => out.push(Output::InstallUpdate),
             MenuCmd::Pet
             | MenuCmd::AskQuestion
             | MenuCmd::GiveGift
@@ -2265,6 +2282,54 @@ impl<B: PetBody> Pet<B> {
         }
         if let Some(line) = self.queue.pop_front() {
             self.perform(line, out);
+        }
+    }
+
+    // ------------------------------------------------------------ updates ------------
+
+    /// "Check for updates": the human asked, so Rocky shows up to answer.
+    fn check_for_updates(&mut self, out: &mut Vec<Output>) {
+        out.push(Output::CheckForUpdates);
+        self.brain.note_activity();
+        if self.user_hidden {
+            self.user_hidden = false;
+            self.sync_visibility(out);
+        }
+        self.leave_activity(out);
+        self.close_panel(out);
+        if self.brain.state() == BrainState::Asking {
+            self.brain.roam();
+        }
+        self.say_update(updates::CHECKING.to_owned(), AnimState::Curious, 0.6, out);
+    }
+
+    fn update_news(&mut self, news: UpdateNews, out: &mut Vec<Output>) {
+        if matches!(news, UpdateNews::Updated { .. }) {
+            self.update_pending = Some(news);
+            return;
+        }
+        let (text, emotion) = updates::line(&news);
+        self.say_update(text, emotion, 1.0, out);
+    }
+
+    fn say_update(&mut self, text: String, emotion: AnimState, gain: f32, out: &mut Vec<Output>) {
+        self.announce(Line::new(text, emotion, gain, UPDATE_LINE_MS), out);
+    }
+
+    /// The one line after an update, said when it disturbs nobody.
+    fn maybe_tell_update(&mut self, out: &mut Vec<Output>) {
+        if self.update_pending.is_none()
+            || self.is_quiet()
+            || self.companion.is_focusing()
+            || self.bubble.is_some()
+            || !self.queue.is_empty()
+            || !self.brain.state().is_free()
+        {
+            return;
+        }
+        if let Some(news) = self.update_pending.take() {
+            let (text, emotion) = updates::line(&news);
+            self.say_update(text, emotion, SPONTANEOUS_GAIN, out);
         }
     }
 
