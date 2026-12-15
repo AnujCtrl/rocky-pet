@@ -29,6 +29,12 @@
 //!   back to the taskbar), rides along when the window moves, and drops when it is
 //!   minimized. [`BodyCommand::ClimbToShip`] walks him under the hull, builds a ladder up to
 //!   the roof and climbs aboard (`props::ShipClimbRun`).
+//!   [`BodyCommand::DescendFromShip`] is the way back: a ladder unrolls from the roof and he
+//!   climbs down it to the taskbar (`props::ShipDescentRun`).
+//! * Activities (`mind::activities`): [`BodyCommand::Pose`] lets the mind place him exactly
+//!   (sinking through a floor hatch, rolling in his pressure ball, drifting on a tether)
+//!   with gravity off; [`BodyCommand::EndPose`], or any locomotion command, gives him back
+//!   to physics where he is. [`BodyCommand::SetPace`] makes him walk briskly.
 //! * Props never outlive what they are for: every interruption (a drag, `Stop`,
 //!   `CancelStunt`, a teleport, Free Roam, new monitors, the ship going away) ends the stunt
 //!   or climb, and [`Body::active_prop`] is `None` from that moment.
@@ -50,8 +56,8 @@ use physics::{
     walk_range, walking_direction,
 };
 use props::{
-    MIN_SHIP_CLIMB_1X, SHIP_EDGE_1X, ShipClimbRun, ShipClimbStage, ShipClimbStep, StuntRun,
-    StuntStep,
+    MIN_SHIP_CLIMB_1X, SHIP_EDGE_1X, ShipClimbRun, ShipClimbStage, ShipClimbStep, ShipDescentRun,
+    ShipDescentStage, ShipDescentStep, StuntRun, StuntStep,
 };
 
 /// Chance that a roaming Rocky turns around when he resumes walking after a pause.
@@ -108,7 +114,24 @@ pub enum BodyCommand {
     /// ([`BodyEvent::ShipBoarded`]), or [`BodyEvent::ShipClimbCancelled`] when there is no
     /// way up (no ship, Free Roam, held) or the climb is interrupted.
     ClimbToShip,
+    /// Let a Xenonite ladder down from the hull roof and climb down it to the taskbar
+    /// ([`BodyEvent::ShipLeft`]). Nothing happens unless he stands on the roof.
+    DescendFromShip,
+    /// Walking speed as a multiple of the usual stroll ([`PACE`] limits it), for errands.
+    SetPace(f32),
+    /// Put the foot anchor exactly at `foot`, weightless, looking like `mode` / `dir`, until
+    /// the next `Pose` or [`BodyCommand::EndPose`]. Ignored while he is held.
+    Pose {
+        foot: Vec2,
+        mode: AnimState,
+        dir: Direction,
+    },
+    /// Give him back to physics where he is: he stands, or falls to the floor below.
+    EndPose,
 }
+
+/// The range [`BodyCommand::SetPace`] accepts.
+pub const PACE: std::ops::RangeInclusive<f32> = 0.25..=6.0;
 
 /// What happened during a [`Body::step`], for the mind to react to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,6 +160,8 @@ pub enum BodyEvent {
     ShipBoarded,
     /// A `ClimbToShip` ended without boarding.
     ShipClimbCancelled,
+    /// He climbed down from the ship and stands on the taskbar (the ladder is gone).
+    ShipLeft,
 }
 
 /// What the mind last asked for.
@@ -160,6 +185,10 @@ enum Phase {
     Stunt(StuntRun),
     /// Walking under the ship, building a ladder to it and climbing it.
     ShipClimb(ShipClimbRun),
+    /// Letting a ladder down from the ship's roof and climbing down it.
+    ShipDescent(ShipDescentRun),
+    /// Placed by the mind ([`BodyCommand::Pose`]); gravity is off.
+    Posed { mode: AnimState },
     /// engine.py's gravity-free diagonal roaming.
     Free,
 }
@@ -239,6 +268,8 @@ pub struct Body {
     ship_turns: u8,
     /// A `ClimbToShip` waits for him to stand on a floor.
     ship_climb_pending: bool,
+    /// Walking speed multiplier ([`BodyCommand::SetPace`]).
+    pace: f32,
     /// Events caused by commands, sent at the start of the next `step`.
     owed: Vec<BodyEvent>,
 }
@@ -277,6 +308,7 @@ impl Body {
             ship: None,
             ship_turns: 0,
             ship_climb_pending: false,
+            pace: 1.0,
             owed: Vec::new(),
         }
     }
@@ -361,6 +393,17 @@ impl Body {
     }
 
     pub fn command(&mut self, cmd: BodyCommand) {
+        if matches!(
+            cmd,
+            BodyCommand::Roam
+                | BodyCommand::Stop
+                | BodyCommand::WalkTo { .. }
+                | BodyCommand::BuildStunt
+                | BodyCommand::CancelStunt
+                | BodyCommand::ClimbToShip
+        ) {
+            self.end_pose();
+        }
         match cmd {
             BodyCommand::Roam => {
                 if self.intent != Intent::Roam {
@@ -398,6 +441,14 @@ impl Body {
             }
             BodyCommand::SetShipRect(rect) => self.set_ship_rect(rect),
             BodyCommand::ClimbToShip => self.climb_to_ship(),
+            BodyCommand::DescendFromShip => self.descend_from_ship(),
+            BodyCommand::SetPace(pace) => {
+                if pace.is_finite() {
+                    self.pace = pace.clamp(*PACE.start(), *PACE.end());
+                }
+            }
+            BodyCommand::Pose { foot, mode, dir } => self.pose_at(foot, mode, dir),
+            BodyCommand::EndPose => self.end_pose(),
         }
     }
 
@@ -427,6 +478,7 @@ impl Body {
         match &self.phase {
             Phase::Stunt(run) => Some(run.prop()),
             Phase::ShipClimb(run) => run.prop(),
+            Phase::ShipDescent(run) => run.prop(),
             _ => None,
         }
     }
@@ -478,6 +530,8 @@ impl Body {
             Phase::Air { .. } => AnimState::Fall,
             Phase::Stunt(run) => run.mode(),
             Phase::ShipClimb(run) => run.mode(),
+            Phase::ShipDescent(run) => run.mode(),
+            Phase::Posed { mode } => *mode,
             Phase::Ground if self.settle > 0 || self.stunt_pending => AnimState::Idle,
             Phase::Ground | Phase::Free if walking => AnimState::Run,
             Phase::Ground | Phase::Free => AnimState::Idle,
@@ -505,7 +559,11 @@ impl Body {
     }
 
     fn walk_step(&self) -> f32 {
-        WALK_SPEED_1X * self.scale_f() * physics::DT
+        self.walk_speed() * physics::DT
+    }
+
+    fn walk_speed(&self) -> f32 {
+        WALK_SPEED_1X * self.scale_f() * self.pace
     }
 
     /// Free Roam / drag bounds on the current monitor.
@@ -559,7 +617,8 @@ impl Body {
                 }
             }
             Phase::Air { .. } => self.place_legally(),
-            Phase::Stunt(_) | Phase::ShipClimb(_) => {}
+            Phase::Stunt(_) | Phase::ShipClimb(_) | Phase::ShipDescent(_) | Phase::Posed { .. } => {
+            }
         }
     }
 
@@ -714,7 +773,10 @@ impl Body {
         if !self.placed
             || self.stunt_pending
             || self.ship_climb_pending
-            || matches!(self.phase, Phase::Stunt(_) | Phase::ShipClimb(_))
+            || matches!(
+                self.phase,
+                Phase::Stunt(_) | Phase::ShipClimb(_) | Phase::ShipDescent(_)
+            )
         {
             return;
         }
@@ -762,6 +824,15 @@ impl Body {
             } else {
                 self.facing = walking_direction(self.facing.faces_right());
                 self.fall_from_here();
+            }
+            return;
+        }
+        if let Phase::ShipDescent(run) = &self.phase {
+            if run.stage() == ShipDescentStage::Climb {
+                self.facing = walking_direction(self.facing.faces_right());
+                self.fall_from_here();
+            } else {
+                self.phase = Phase::Ground;
             }
             return;
         }
@@ -842,6 +913,23 @@ impl Body {
             match roof.and_then(|p| self.retarget_climb(run, p)) {
                 Some(run) => self.phase = Phase::ShipClimb(run),
                 None => self.abort_stunt(),
+            }
+        }
+        // Climbing down, the ladder hangs from the roof: it follows while it still can.
+        if let Phase::ShipDescent(mut run) = self.phase {
+            let edge = SHIP_EDGE_1X * self.scale_f();
+            let x = run.ladder_x as f32;
+            match roof {
+                Some(p) if x >= p.left + edge && x <= p.right - edge => {
+                    run.top_y = p.y.round() as i32;
+                    self.phase = Phase::ShipDescent(run);
+                }
+                _ => {
+                    self.abort_stunt();
+                    if self.phase == Phase::Ground {
+                        self.fall_from_here();
+                    }
+                }
             }
         }
         if roof.is_none() && self.ship_climb_pending {
@@ -930,6 +1018,105 @@ impl Body {
         true
     }
 
+    /// Plan the way down where he stands on the roof (inside the hull's ends).
+    fn descend_from_ship(&mut self) {
+        if !self.is_on_ship() {
+            return;
+        }
+        let Some((p, floor)) = self
+            .world
+            .platform()
+            .and_then(|p| Some((p, self.world.get(p.monitor)?.floor_y())))
+        else {
+            return;
+        };
+        let edge = SHIP_EDGE_1X * self.scale_f();
+        let x = clamp_or_mid(self.pos.x, p.left + edge, p.right - edge).round();
+        self.settle = 0;
+        self.vel = Vec2::ZERO;
+        self.phase = Phase::ShipDescent(ShipDescentRun::new(x as i32, p.y.round() as i32, floor));
+    }
+
+    fn ship_descent_substep(&mut self, events: &mut Vec<BodyEvent>) {
+        let Phase::ShipDescent(mut run) = self.phase else {
+            return;
+        };
+        if run.stage() == ShipDescentStage::Approach {
+            let dx = run.ladder_x as f32 - self.pos.x;
+            let step = self.walk_step();
+            if dx.abs() <= step {
+                self.pos.x = run.ladder_x as f32;
+                run.start_unroll();
+            } else {
+                self.facing = walking_direction(dx > 0.0);
+                self.pos.x += dx.signum() * step;
+                self.footstep_tick(events);
+            }
+            self.phase = Phase::ShipDescent(run);
+            return;
+        }
+        let step = run.advance(self.scale_f());
+        if let Some(foot) = run.foot() {
+            self.pos = foot;
+        }
+        if run.stage() == ShipDescentStage::Climb {
+            self.facing = ShipClimbRun::climb_facing(self.facing);
+        }
+        self.phase = Phase::ShipDescent(run);
+        if step == ShipDescentStep::Arrived {
+            self.phase = Phase::Ground;
+            self.intent = Intent::Stop;
+            self.vel = Vec2::ZERO;
+            self.facing = walking_direction(self.facing.faces_right());
+            self.footstep = FOOTSTEP_SUBSTEPS / 2;
+            events.push(BodyEvent::ShipLeft);
+        }
+    }
+
+    // ----------------------------------------------------------------------------------
+    // Poses (activities)
+    // ----------------------------------------------------------------------------------
+
+    fn pose_at(&mut self, foot: Vec2, mode: AnimState, dir: Direction) {
+        if !foot.is_finite() || !self.placed || matches!(self.phase, Phase::Dragged { .. }) {
+            return;
+        }
+        if !matches!(self.phase, Phase::Posed { .. }) {
+            self.abort_stunt();
+            self.stunt_pending = false;
+        }
+        self.intent = Intent::Stop;
+        self.vel = Vec2::ZERO;
+        self.settle = 0;
+        self.facing = dir;
+        self.pos = foot;
+        // Under the floor he still belongs to the monitor whose taskbar he is inside.
+        let floor = self.monitor().map_or(foot.y, |m| m.floor_y() as f32);
+        if let Some(i) = self
+            .world
+            .nearest(Vec2::new(foot.x, foot.y.min(floor - 1.0)))
+        {
+            self.mon = i;
+        }
+        self.phase = Phase::Posed { mode };
+    }
+
+    fn end_pose(&mut self) {
+        if !matches!(self.phase, Phase::Posed { .. }) {
+            return;
+        }
+        self.vel = Vec2::ZERO;
+        self.facing = walking_direction(self.facing.faces_right());
+        if self.free_roam {
+            self.enter_free();
+            return;
+        }
+        self.phase = Phase::Ground;
+        if !self.is_on_ship() {
+            self.place_legally();
+        }
+    }
+
     /// Standing on the roof after a climb (or a pending climb that found him there).
     fn board_ship(&mut self, events: &mut Vec<BodyEvent>) {
         self.phase = Phase::Ground;
@@ -971,6 +1158,8 @@ impl Body {
             Phase::Dragged { .. } => {}
             Phase::Stunt(_) => self.stunt_substep(events),
             Phase::ShipClimb(_) => self.ship_climb_substep(events),
+            Phase::ShipDescent(_) => self.ship_descent_substep(events),
+            Phase::Posed { .. } => {}
             Phase::Free => self.free_substep(events),
         }
         if self.stunt_owed
@@ -1051,7 +1240,7 @@ impl Body {
     /// One walking substep in direction `dir` (+1 right, -1 left) along the floor.
     fn try_walk(&mut self, dir: f32, events: &mut Vec<BodyEvent>) -> Walk {
         let (margin, step_up) = (self.margin(), self.step_up());
-        let speed = WALK_SPEED_1X * self.scale_f();
+        let speed = self.walk_speed();
         let (x, y) = (self.pos.x, self.pos.y);
         let nx = x + dir * speed * physics::DT;
         if !self.world.fits(nx, y, dir, margin, step_up, true) {

@@ -34,15 +34,33 @@
 //! `RockyPetStroke` (hover-rubbing) and the menu's "Pet Rocky" heat Rocky up (see
 //! `mind::brain`): warm steps clap with a swelling chord, the climax is a big excited
 //! reaction that earns the pet's bond credit, and [`Output::SetPetSparkle`] follows the heat.
+//!
+//! # Activities
+//! [`Director`] plays Rocky's activities (`mind::activities`) while the brain is in
+//! [`BrainState::Activity`]; `Pet` decides when one may start and publishes the stage with
+//! [`Output::ShowActivity`]. They start
+//! * when the human asks: "Do Something Fun!", a click on the domino line, or three quick
+//!   knocks on the taskbar (a crawlspace inspection);
+//! * by themselves: now and then instead of a spontaneous question, when the cursor rests
+//!   nearby (first contact), when the human has been away for a while (night watch), and
+//!   whenever the ship window was moved (valet parking);
+//! * during focus only as the silent placing of one more domino; the break tips the line.
+//!
+//! Whatever needs Rocky more (a click, a drag, a menu item, the settings window, focus)
+//! ends an activity at once; its props fold themselves away (see `leave_activity`).
 
 use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 
 use crate::anim::{AnimKey, AnimState, Sound, head_anchor};
 use crate::body::{Body, BodyCommand, BodyEvent};
-use crate::geom::{IRect, IVec2, Monitor, Vec2, monitor_index_at};
+use crate::geom::{IRect, IVec2, Monitor, Vec2, monitor_index_at, nearest_monitor_index};
 use crate::io::{
     ChipItem, Input, MenuCmd, Output, PanelModel, PersistedState, Prop, ShipViewModel, TrophyId,
+};
+use crate::mind::activities::{
+    self, ActivityKind, ActivityPhase, ActivityScene, Cue, DOMINO_EVERY_MS, Director,
+    FIRST_DOMINO_MS, Interrupted, MAX_DOMINOES, Senses,
 };
 use crate::mind::bond::{self, BondOutcome, FriendshipBond};
 use crate::mind::brain::{
@@ -74,6 +92,26 @@ pub const SHIP_VISIT_MS: RangeInclusive<u32> = 90_000..=240_000;
 /// A pet stroke counts only if the cursor moved at least this far (px) since the last
 /// counted one: rubbing, not resting.
 pub const PET_STROKE_MIN_PX: f32 = 3.0;
+/// The ship has been parked once it stayed put for this long...
+pub const VALET_AFTER_MS: u32 = 700;
+/// ...and moved at least this far (px, Manhattan).
+pub const VALET_MIN_PX: i32 = 24;
+/// Too busy to park it for this long: never mind.
+const VALET_FORGET_MS: u32 = 10_000;
+/// Rocky keeps watch when the cursor has rested this long...
+pub const WATCH_IDLE_MS: u32 = 6 * 60_000;
+/// ...or only this long late at night...
+pub const WATCH_NIGHT_IDLE_MS: u32 = 2 * 60_000;
+/// ...but not again right away.
+const WATCH_GAP_MS: u32 = 20 * 60_000;
+/// First contact needs a cursor that paused, but is still warm.
+const CONTACT_PAUSE_MS: RangeInclusive<u32> = 1_500..=20_000;
+/// The "lower desktop": this fraction of the work area above the taskbar.
+const CONTACT_LOWER: f32 = 0.35;
+const CONTACT_GAP_MS: u32 = 20 * 60_000;
+/// Three knocks this close together (time and px) are an invitation.
+const KNOCK_GAP_MS: u32 = 600;
+const KNOCK_NEAR_PX: f32 = 48.0;
 /// `SetPetSparkle` levels are sent in steps of this.
 pub const SPARKLE_STEP: f32 = 0.05;
 
@@ -136,7 +174,10 @@ impl PetBody for Body {
 ///
 /// Ship: `SetShipRect` is remembered in `ship_rect`; `ClimbToShip` shows a full ladder up to
 /// the roof (tests then script `ShipBoarded` and set `on_ship`); losing the ship while
-/// `on_ship` drops him like a release (`Landed` on the next step).
+/// `on_ship` drops him like a release (`Landed` on the next step). `DescendFromShip` puts
+/// him on the floor (`ShipLeft` on the next step).
+///
+/// `WalkTo` arrives on the next step, and `Pose` is followed exactly.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScriptedBody {
     pub monitors: Vec<Monitor>,
@@ -156,6 +197,8 @@ pub struct ScriptedBody {
     pub ship_rect: Option<IRect>,
     /// Standing on the ship's roof (set by tests).
     pub on_ship: bool,
+    /// The column of the last `WalkTo`, until he is there.
+    pub walk_to: Option<f32>,
 }
 
 impl ScriptedBody {
@@ -176,10 +219,16 @@ impl PetBody for ScriptedBody {
     }
     fn command(&mut self, cmd: BodyCommand) {
         self.commands.push(cmd);
+        if !matches!(cmd, BodyCommand::SetPace(_) | BodyCommand::SetShipRect(_)) {
+            self.walk_to = None;
+        }
         match cmd {
             BodyCommand::Roam => self.mode = AnimState::Run,
             BodyCommand::Stop => self.mode = AnimState::Idle,
-            BodyCommand::WalkTo { .. } => self.mode = AnimState::Run,
+            BodyCommand::WalkTo { x } => {
+                self.mode = AnimState::Run;
+                self.walk_to = Some(x as f32);
+            }
             BodyCommand::Teleport { foot } => self.foot = foot,
             BodyCommand::DragStart { cursor } | BodyCommand::DragMove { cursor } => {
                 self.foot = cursor;
@@ -219,6 +268,29 @@ impl PetBody for ScriptedBody {
                     });
                 }
             }
+            BodyCommand::DescendFromShip => {
+                if self.on_ship {
+                    self.on_ship = false;
+                    self.foot.y = self.floor_y();
+                    self.mode = AnimState::Idle;
+                    self.script.push(BodyEvent::ShipLeft);
+                }
+            }
+            BodyCommand::SetPace(_) => {}
+            BodyCommand::Pose { foot, mode, dir } => {
+                self.foot = foot;
+                self.mode = mode;
+                self.dir = dir;
+            }
+            BodyCommand::EndPose => {
+                let on_floor = self.on_ship || self.foot.y >= self.floor_y();
+                if !on_floor {
+                    self.mode = AnimState::Fall;
+                } else if !self.on_ship {
+                    self.foot.y = self.floor_y();
+                    self.mode = AnimState::Idle;
+                }
+            }
         }
     }
     fn step(&mut self, dt_ms: u32, events: &mut Vec<BodyEvent>) {
@@ -228,6 +300,11 @@ impl PetBody for ScriptedBody {
             self.foot.y = self.floor_y();
             self.mode = AnimState::Idle;
             events.push(BodyEvent::Landed { speed });
+        }
+        if let Some(x) = self.walk_to.take() {
+            self.foot.x = x;
+            self.mode = AnimState::Idle;
+            events.push(BodyEvent::Arrived);
         }
         events.append(&mut self.script);
     }
@@ -296,6 +373,30 @@ impl Line {
     }
 }
 
+/// Something the human wanted while Rocky was still climbing out of the taskbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Errand {
+    Click,
+    Menu(MenuCmd),
+    CallToShip,
+}
+
+/// The ship window on the move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ShipMove {
+    from: IRect,
+    /// Time since it last moved.
+    quiet_ms: u32,
+}
+
+/// Knocks in a row on the same spot of the taskbar.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Knocks {
+    count: u8,
+    at: Vec2,
+    since_ms: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Locomotion {
     Roam,
@@ -361,6 +462,35 @@ pub struct Pet<B = Body> {
     last_stroke: Option<Vec2>,
     /// The `SetPetSparkle` level last sent.
     sparkle_sent: f32,
+
+    // Activities.
+    director: Director,
+    monitors: Vec<Monitor>,
+    /// The scene last sent with `ShowActivity`.
+    scene_sent: Option<ActivityScene>,
+    now_ms: u64,
+    utc_offset_min: i32,
+    cursor: Option<Vec2>,
+    cursor_still_ms: u32,
+    knocks: Knocks,
+    ship_move: Option<ShipMove>,
+    /// He came down from Free Roam for an activity and floats again afterwards.
+    grounded: bool,
+    /// The monitor he performs on (under its taskbar he is outside of any).
+    stage: Option<Monitor>,
+    /// He got up from a nap for this activity and goes back to it afterwards.
+    nap_after: bool,
+    /// The human sent him to bed: no getting up for dominoes.
+    bedtime: bool,
+    /// Start a random activity as soon as the stage is clear.
+    fun_pending: bool,
+    errand: Option<Errand>,
+    /// Focus time until the next domino.
+    domino_ms: u32,
+    /// The line falls next; `true` when it is break time.
+    cascade_due: Option<bool>,
+    contact_gap_ms: u32,
+    watch_gap_ms: u32,
 }
 
 impl Pet {
@@ -423,6 +553,25 @@ impl<B: PetBody> Pet<B> {
             favorites_total,
             last_stroke: None,
             sparkle_sent: 0.0,
+            director: Director::new(seed ^ 0xAC71_F17E_0000_0012),
+            monitors: Vec::new(),
+            scene_sent: None,
+            now_ms: 0,
+            utc_offset_min: 0,
+            cursor: None,
+            cursor_still_ms: 0,
+            knocks: Knocks::default(),
+            ship_move: None,
+            grounded: false,
+            stage: None,
+            nap_after: false,
+            bedtime: false,
+            fun_pending: false,
+            errand: None,
+            domino_ms: FIRST_DOMINO_MS,
+            cascade_due: None,
+            contact_gap_ms: CONTACT_GAP_MS / 4,
+            watch_gap_ms: 0,
         };
         // Trophies earned before they existed (or lost from state.json) come back quietly.
         if !pet.newly_earned_trophies().is_empty() {
@@ -478,6 +627,23 @@ impl<B: PetBody> Pet<B> {
         self.ship_open
     }
 
+    /// The activity Rocky is busy with, and how far along it is.
+    pub fn activity(&self) -> Option<(ActivityKind, ActivityPhase)> {
+        self.director.current()
+    }
+
+    /// Dominoes standing on the taskbar.
+    pub fn dominoes(&self) -> usize {
+        self.director.dominoes()
+    }
+
+    /// Local time minus UTC in minutes (e.g. 330 for UTC+5:30). `Tick::now_ms` is UTC and the
+    /// core never asks the OS, so the shell sets this at start and when the time zone
+    /// changes; until then the base-6 clock and the night watch go by UTC.
+    pub fn set_utc_offset_minutes(&mut self, minutes: i32) {
+        self.utc_offset_min = minutes.clamp(-14 * 60, 14 * 60);
+    }
+
     /// `(found, total)` favourite gifts, for the gift panel and the ship.
     pub fn favorites_progress(&self) -> (u32, u32) {
         let found = self
@@ -514,7 +680,7 @@ impl<B: PetBody> Pet<B> {
         }
         match input {
             Input::Tick { dt_ms, now_ms } => self.tick(dt_ms, now_ms, out),
-            Input::MonitorsChanged(monitors) => self.monitors_changed(&monitors),
+            Input::MonitorsChanged(monitors) => self.monitors_changed(monitors, out),
             Input::FullscreenChanged(on) => {
                 self.fullscreen = on;
                 self.sync_visibility(out);
@@ -557,6 +723,8 @@ impl<B: PetBody> Pet<B> {
             Input::ShipTrophyClicked(id) => self.trophy_clicked(id, out),
             Input::ShipCallRocky => self.call_rocky(out),
             Input::RockyPetStroke { cursor } => self.pet_stroke(cursor, out),
+            Input::CursorMoved { pos } => self.cursor_moved(pos),
+            Input::TaskbarKnock { pos } => self.knock(pos, out),
         }
         if !self.quitting {
             self.sync(out);
@@ -570,6 +738,7 @@ impl<B: PetBody> Pet<B> {
             self.started = true;
             self.send_startup(out);
         }
+        self.now_ms = now_ms;
         self.note_wall_clock(now_ms / 1000);
         if !self.has_monitors {
             out.push(Output::MoveAndRender {
@@ -589,7 +758,7 @@ impl<B: PetBody> Pet<B> {
 
         let mut body_events = Vec::new();
         self.body.step(dt_ms, &mut body_events);
-        for event in body_events {
+        for &event in &body_events {
             self.body_event(event, out);
         }
         self.check_landing(dt_ms, out);
@@ -608,8 +777,10 @@ impl<B: PetBody> Pet<B> {
             self.companion_event(event, out);
         }
 
+        self.direct(dt_ms, &body_events, out);
         self.bond.tick(dt_ms);
         self.play_queue(out);
+        self.maybe_start_activity(out);
         self.tick_bubble(dt_ms, out);
         self.sync_prop(out);
         self.autosave_ms = self.autosave_ms.saturating_add(dt_ms);
@@ -618,6 +789,7 @@ impl<B: PetBody> Pet<B> {
             self.state_dirty = true;
         }
         self.sync_body();
+        self.sync_scene(out);
         out.push(self.render());
     }
 
@@ -684,6 +856,11 @@ impl<B: PetBody> Pet<B> {
             BrainState::Reacting | BrainState::Quoting => {
                 looping(self.brain.emotion().unwrap_or(AnimState::Happy))
             }
+            BrainState::Activity => {
+                let dir = self.director.facing().unwrap_or(dir);
+                let state = self.director.look().unwrap_or(body_anim.state);
+                AnimKey::looping(state, dir)
+            }
             BrainState::Dragged if self.held => looping(AnimState::Dragged),
             BrainState::Dragged
             | BrainState::Roaming
@@ -694,14 +871,21 @@ impl<B: PetBody> Pet<B> {
         Output::MoveAndRender {
             pos: foot.round(),
             anim,
-            visible: self.is_visible(),
+            visible: self.is_visible() && !self.director.hides_rocky(),
         }
     }
 
     // ------------------------------------------------------------ body + brain -------
 
-    fn monitors_changed(&mut self, monitors: &[Monitor]) {
-        self.body.set_monitors(monitors);
+    fn monitors_changed(&mut self, monitors: Vec<Monitor>, out: &mut Vec<Output>) {
+        if monitors != self.monitors {
+            // The stage itself changed shape: everything on it folds up where it was.
+            self.snatch_from_activity(out);
+            self.director.check_floor(&monitors);
+        }
+        self.body.set_monitors(&monitors);
+        self.monitors = monitors;
+        let monitors = &self.monitors;
         self.has_monitors = !monitors.is_empty();
         if self.has_monitors && !self.placed {
             self.placed = true;
@@ -709,6 +893,7 @@ impl<B: PetBody> Pet<B> {
             let foot = monitors[primary].work.bottom_center().as_vec2();
             self.body.command(BodyCommand::Teleport { foot });
         }
+        self.find_stage();
     }
 
     fn body_event(&mut self, event: BodyEvent, out: &mut Vec<Output>) {
@@ -816,6 +1001,10 @@ impl<B: PetBody> Pet<B> {
                 self.brain
                     .enter(BrainState::Thinking, Some(brain::TINKER_MS));
             }
+            BrainEvent::Impulse(_) if self.is_playful() => {
+                let kind = self.director.pick(self.ship_in_reach(), false);
+                self.begin(kind, SPONTANEOUS_GAIN, out);
+            }
             BrainEvent::Impulse(Impulse::AskQuestion) => self.ask_question(false, out),
             BrainEvent::Impulse(Impulse::SayQuote) => self.say_quote(out),
             BrainEvent::Impulse(Impulse::Tinker) => {
@@ -831,6 +1020,10 @@ impl<B: PetBody> Pet<B> {
     fn companion_event(&mut self, event: CompanionEvent, out: &mut Vec<Output>) {
         match event {
             CompanionEvent::FocusStarted { minutes } => {
+                // The human gets to work: whatever Rocky was playing is put away.
+                self.leave_activity(out);
+                self.domino_ms = FIRST_DOMINO_MS;
+                self.cascade_due = None;
                 let line = Line::new(
                     lines::focus_start(minutes),
                     AnimState::Happy,
@@ -854,6 +1047,7 @@ impl<B: PetBody> Pet<B> {
                     brain::REACT_MS + 1_000,
                 );
                 self.announce(line, out);
+                self.cascade_due = Some(true);
                 let outcome = self.bond.record_focus_session();
                 self.celebrate(outcome, out);
             }
@@ -885,6 +1079,11 @@ impl<B: PetBody> Pet<B> {
             return;
         }
         self.brain.note_activity();
+        if self.brain.state() == BrainState::Activity
+            && (self.director.poke() || !self.leave_for(Errand::Click, out))
+        {
+            return;
+        }
         match self.brain.state() {
             BrainState::Sleeping => self.wake(out),
             BrainState::Roaming | BrainState::Idle => {
@@ -915,6 +1114,14 @@ impl<B: PetBody> Pet<B> {
             return;
         }
         self.brain.note_activity();
+        if self.director.welcomes_throw() {
+            // Curled up in his ball he wants to be flung at the pins.
+            self.held = true;
+            self.body.command(BodyCommand::DragStart { cursor });
+            self.play(Sound::Dragged, 1.0, out);
+            return;
+        }
+        self.snatch_from_activity(out);
         if self.brain.state() == BrainState::Stunt {
             self.cancel_stunt();
         }
@@ -936,6 +1143,10 @@ impl<B: PetBody> Pet<B> {
         self.held = false;
         self.brain.note_activity();
         self.body.command(BodyCommand::DragEnd { cursor });
+        if self.brain.state() == BrainState::Activity {
+            self.director.thrown();
+            return;
+        }
         self.landing_ms = Some(0);
     }
 
@@ -1038,7 +1249,10 @@ impl<B: PetBody> Pet<B> {
                 self.settings.muted = !self.settings.muted;
                 out.push(Output::SaveSettings(self.settings.clone()));
             }
-            MenuCmd::OpenSettings => out.push(Output::OpenSettingsDialog),
+            MenuCmd::OpenSettings => {
+                self.leave_activity(out);
+                out.push(Output::OpenSettingsDialog);
+            }
             MenuCmd::ToggleHide => {
                 self.brain.note_activity();
                 self.user_hidden = !self.user_hidden;
@@ -1053,7 +1267,7 @@ impl<B: PetBody> Pet<B> {
                     self.brain.roam();
                 }
                 self.settings.free_roam = !self.settings.free_roam;
-                self.body.set_free_roam(self.settings.free_roam);
+                self.change_roam_mode(out);
                 out.push(Output::SaveSettings(self.settings.clone()));
                 if !self.hidden_any() && self.brain.state().is_free() {
                     let text = if self.settings.free_roam {
@@ -1072,6 +1286,7 @@ impl<B: PetBody> Pet<B> {
                     self.companion_event(event, out);
                 }
                 if was_running {
+                    self.cascade_due = Some(false);
                     let line = Line::new(
                         lines::FOCUS_STOP,
                         AnimState::Happy,
@@ -1087,7 +1302,8 @@ impl<B: PetBody> Pet<B> {
             | MenuCmd::GiveGift
             | MenuCmd::JazzHands
             | MenuCmd::BuildStunt
-            | MenuCmd::TakeNap => self.interact(cmd, out),
+            | MenuCmd::TakeNap
+            | MenuCmd::RandomActivity => self.interact(cmd, out),
         }
     }
 
@@ -1103,6 +1319,9 @@ impl<B: PetBody> Pet<B> {
         }
         if self.hidden_any() {
             return; // behind a fullscreen app
+        }
+        if !self.leave_for(Errand::Menu(cmd), out) {
+            return;
         }
         if self.brain.state() == BrainState::Stunt {
             if cmd == MenuCmd::BuildStunt {
@@ -1145,8 +1364,16 @@ impl<B: PetBody> Pet<B> {
             }
             MenuCmd::TakeNap => {
                 self.brain.enter(BrainState::Sleeping, None);
+                self.bedtime = true;
                 self.show_bubble(lines::SLEEP, Some(4_000), out);
                 self.play(Sound::Sleep, SLEEP_GAIN, out);
+            }
+            MenuCmd::RandomActivity => {
+                // What he had on stage folds up first; then the new one starts.
+                self.brain.roam();
+                self.hide_bubble(out);
+                self.fun_pending = true;
+                self.start_fun(out);
             }
             _ => {}
         }
@@ -1160,6 +1387,8 @@ impl<B: PetBody> Pet<B> {
             self.brain.roam();
         }
         if paused {
+            self.leave_activity(out);
+            self.fun_pending = false;
             self.queue.clear();
             if self.brain.state() == BrainState::Idle {
                 self.hide_bubble(out);
@@ -1193,9 +1422,10 @@ impl<B: PetBody> Pet<B> {
                 self.cancel_stunt();
                 self.brain.roam();
             }
-            self.body.set_free_roam(new.free_roam);
+            self.change_roam_mode(out);
         }
         if new.scale_override != old.scale_override {
+            self.leave_activity(out);
             self.body.set_scale_override(new.scale_override);
         }
         self.brain.apply_settings(&new);
@@ -1208,6 +1438,9 @@ impl<B: PetBody> Pet<B> {
         self.state.bond = self.bond.data().clone();
         out.push(Output::SaveState(self.state.clone()));
         out.push(Output::SaveSettings(self.settings.clone()));
+        if self.scene_sent.take().is_some() {
+            out.push(Output::HideActivity);
+        }
         out.push(Output::Exit);
     }
 
@@ -1313,7 +1546,11 @@ impl<B: PetBody> Pet<B> {
             return;
         }
         match self.brain.state() {
-            BrainState::Asking | BrainState::Dragged | BrainState::Intro | BrainState::Stunt => {
+            BrainState::Asking
+            | BrainState::Dragged
+            | BrainState::Intro
+            | BrainState::Stunt
+            | BrainState::Activity => {
                 self.queue.push_back(line);
             }
             _ => self.perform(line, out),
@@ -1400,6 +1637,10 @@ impl<B: PetBody> Pet<B> {
             self.ship_visit_ms = self.rng.u32(SHIP_FIRST_VISIT_MS);
         }
         if self.ship_rect != Some(rect) {
+            if let Some(from) = self.ship_rect.filter(|_| !opened) {
+                let from = self.ship_move.map_or(from, |m| m.from);
+                self.ship_move = Some(ShipMove { from, quiet_ms: 0 });
+            }
             self.ship_rect = Some(rect);
             self.body.command(BodyCommand::SetShipRect(Some(rect)));
         }
@@ -1413,6 +1654,7 @@ impl<B: PetBody> Pet<B> {
         self.ship_open = false;
         self.ship_rect = None;
         self.ship_sent = None;
+        self.ship_move = None;
         self.body.command(BodyCommand::SetShipRect(None));
         if self.ship_climb.take().is_some() && self.brain.state() == BrainState::Stunt {
             self.brain.roam();
@@ -1449,7 +1691,7 @@ impl<B: PetBody> Pet<B> {
             self.user_hidden = false;
             self.sync_visibility(out);
         }
-        if self.hidden_any() {
+        if self.hidden_any() || !self.leave_for(Errand::CallToShip, out) {
             return;
         }
         if self.body.is_on_ship() {
@@ -1541,13 +1783,406 @@ impl<B: PetBody> Pet<B> {
             let hint = lines::trophy_locked(bond::trophy_hint(id));
             (hint, AnimState::Curious, Sound::Curious)
         };
-        if self.brain.state() != BrainState::Stunt {
-            // Mid-stunt or mid-climb he answers without letting go.
+        if !matches!(self.brain.state(), BrainState::Stunt | BrainState::Activity) {
+            // Mid-stunt, mid-climb or mid-show he answers without letting go.
             self.close_panel(out);
             self.brain.react(emotion, ms);
         }
         self.show_bubble(text, Some(ms - 500), out);
         self.play(sound, 1.0, out);
+    }
+
+    // ------------------------------------------------------------ activities ---------
+
+    /// Play `kind` now, because the human asked for it. False when it cannot start: Rocky
+    /// is hidden, held or still putting something away, or it needs his ship and the ship
+    /// is not open within reach.
+    pub fn start_activity(&mut self, kind: ActivityKind, out: &mut Vec<Output>) -> bool {
+        if self.quitting || (kind.needs_ship() && !self.ship_in_reach()) {
+            return false;
+        }
+        self.brain.note_activity();
+        let started = self.begin(kind, 1.0, out);
+        self.sync(out);
+        started
+    }
+
+    /// Rocky can get to his ship (or is there already).
+    fn ship_in_reach(&self) -> bool {
+        let roof = self.ship_open && self.ship_rect.is_some();
+        roof && (self.body.is_on_ship() || self.body.can_board_ship() || self.settings.free_roam)
+    }
+
+    /// What the director gets to know. `events` are this tick's.
+    fn senses<'a>(&self, dt_ms: u32, events: &'a [BodyEvent]) -> Senses<'a> {
+        let (foot, anim) = self.body.pose();
+        Senses {
+            dt_ms,
+            now_ms: self.now_ms,
+            utc_offset_min: self.utc_offset_min,
+            foot,
+            dir: anim.dir,
+            mode: self.body.mode(),
+            scale: self.body.scale().max(1),
+            on_ship: self.body.is_on_ship(),
+            can_board: self.body.can_board_ship(),
+            ship: self.ship_rect,
+            // Without monitors nothing is ever played.
+            monitor: self
+                .stage
+                .unwrap_or_else(|| Monitor::with_bottom_taskbar(IRect::default(), 0, 96)),
+            cursor: self.cursor,
+            cursor_still_ms: self.cursor_still_ms,
+            events,
+        }
+    }
+
+    /// Note which monitor Rocky is on. Inside its taskbar he is below its edge, where the
+    /// next monitor may begin: he still belongs to the one above.
+    fn find_stage(&mut self) {
+        let (foot, _) = self.body.pose();
+        let depth = 96.0 * self.body.scale().max(1) as f32;
+        let sunk = self.director.is_running()
+            && self.stage.is_some_and(|m| {
+                let (b, floor) = (m.bounds, m.floor_y() as f32);
+                let inside = foot.x >= b.left as f32 && foot.x <= b.right as f32;
+                inside && foot.y >= floor && foot.y <= floor + depth
+            });
+        if !sunk {
+            self.stage =
+                nearest_monitor_index(&self.monitors, foot.round()).map(|i| self.monitors[i]);
+        }
+    }
+
+    /// The stage is free: Rocky is visible, in nobody's hand, and nothing of the last
+    /// activity is left.
+    fn is_stage_clear(&self) -> bool {
+        self.is_visible()
+            && !self.held
+            && !self.director.is_running()
+            && !self.director.is_stowing()
+    }
+
+    /// He may turn this impulse into an activity.
+    fn is_playful(&self) -> bool {
+        self.director.is_rested() && !self.settings.free_roam && self.is_stage_clear()
+    }
+
+    /// Start `kind` now, whatever calm thing Rocky is doing.
+    fn begin(&mut self, kind: ActivityKind, gain: f32, out: &mut Vec<Output>) -> bool {
+        self.stage_with(|director, s| director.start(kind, gain, s), out)
+    }
+
+    fn stage_with(
+        &mut self,
+        start: impl FnOnce(&mut Director, &Senses) -> bool,
+        out: &mut Vec<Output>,
+    ) -> bool {
+        if !self.is_stage_clear() {
+            return false;
+        }
+        self.find_stage();
+        if self.settings.free_roam {
+            self.body.set_free_roam(false);
+            self.grounded = true;
+        }
+        let s = self.senses(0, &[]);
+        if !start(&mut self.director, &s) {
+            self.float_again();
+            return false;
+        }
+        if self.brain.state() == BrainState::Stunt {
+            self.cancel_stunt();
+        }
+        self.close_panel(out);
+        self.brain.enter(BrainState::Activity, None);
+        self.body.command(BodyCommand::Stop);
+        self.locomotion = None;
+        true
+    }
+
+    /// Back to Free Roam after an activity that needed the floor.
+    fn float_again(&mut self) {
+        if std::mem::take(&mut self.grounded) {
+            self.body.set_free_roam(self.settings.free_roam);
+        }
+    }
+
+    /// `settings.free_roam` was switched.
+    fn change_roam_mode(&mut self, out: &mut Vec<Output>) {
+        if self.leave_activity(out) {
+            self.body.set_free_roam(self.settings.free_roam);
+        } else {
+            self.grounded = true; // once he is out of the taskbar
+        }
+    }
+
+    /// Advance the running activity and whatever is still being put away.
+    fn direct(&mut self, dt_ms: u32, events: &[BodyEvent], out: &mut Vec<Output>) {
+        self.cursor_still_ms = self.cursor_still_ms.saturating_add(dt_ms);
+        self.knocks.since_ms = self.knocks.since_ms.saturating_add(dt_ms);
+        self.contact_gap_ms = self.contact_gap_ms.saturating_sub(dt_ms);
+        self.watch_gap_ms = self.watch_gap_ms.saturating_sub(dt_ms);
+        self.director.rest(dt_ms);
+        if self.companion.is_focusing() {
+            self.domino_ms = self.domino_ms.saturating_sub(dt_ms);
+        }
+        if let Some(m) = &mut self.ship_move {
+            m.quiet_ms = m.quiet_ms.saturating_add(dt_ms);
+            if m.quiet_ms >= VALET_FORGET_MS {
+                self.ship_move = None;
+            }
+        }
+        self.find_stage();
+        let s = self.senses(dt_ms, events);
+        let mut cues = Vec::new();
+        self.director.tick(&s, &mut cues);
+        self.follow(cues, out);
+    }
+
+    fn follow(&mut self, cues: Vec<Cue>, out: &mut Vec<Output>) {
+        for cue in cues {
+            match cue {
+                Cue::Body(cmd) => self.body.command(cmd),
+                Cue::Say(text, ms) => self.show_bubble(text, Some(ms), out),
+                Cue::Sound(sound, gain) => self.play(sound, gain, out),
+                Cue::Done(kind) => self.activity_done(kind, out),
+            }
+        }
+    }
+
+    /// The director is through with Rocky.
+    fn activity_done(&mut self, kind: ActivityKind, out: &mut Vec<Output>) {
+        if kind == ActivityKind::ValetParking {
+            // Moves during the show were part of it.
+            self.ship_move = None;
+        }
+        self.float_again();
+        self.locomotion = None;
+        let nap = std::mem::take(&mut self.nap_after);
+        if self.brain.state() == BrainState::Activity {
+            if self.held {
+                self.brain.enter(BrainState::Dragged, None);
+            } else if nap && self.errand.is_none() && self.companion.is_focusing() {
+                self.brain.enter(BrainState::Sleeping, None);
+            } else {
+                self.brain.roam();
+            }
+        }
+        match self.errand.take() {
+            Some(Errand::Click) => self.click(out),
+            Some(Errand::Menu(cmd)) => self.menu(cmd, out),
+            Some(Errand::CallToShip) => self.call_rocky(out),
+            None => {}
+        }
+    }
+
+    /// End the running activity; its props fold themselves away. False while Rocky still
+    /// has to climb out of the taskbar (`activity_done` follows).
+    fn leave_activity(&mut self, out: &mut Vec<Output>) -> bool {
+        if !self.director.is_running() {
+            return true;
+        }
+        self.hide_bubble(out);
+        let s = self.senses(0, &[]);
+        let mut cues = Vec::new();
+        let how = self.director.interrupt(&s, &mut cues);
+        self.follow(cues, out);
+        if how == Interrupted::ClimbingOut {
+            self.nap_after = false;
+            return false;
+        }
+        self.release();
+        true
+    }
+
+    /// [`Pet::leave_activity`] to do `errand` next: now (true), or once he climbed out.
+    fn leave_for(&mut self, errand: Errand, out: &mut Vec<Output>) -> bool {
+        let free = self.leave_activity(out);
+        self.errand = (!free).then_some(errand);
+        free
+    }
+
+    /// The human's hand (or a new monitor layout) takes Rocky out of his activity.
+    fn snatch_from_activity(&mut self, out: &mut Vec<Output>) {
+        if !self.director.is_running() {
+            return;
+        }
+        let s = self.senses(0, &[]);
+        let mut cues = Vec::new();
+        self.director.snatch(&s, &mut cues);
+        self.follow(cues, out);
+        self.release();
+    }
+
+    /// Nothing is played and nothing is shown any more, at once (hidden, fullscreen).
+    fn clear_stage(&mut self, out: &mut Vec<Output>) {
+        let mut cues = Vec::new();
+        self.director.clear(&mut cues);
+        self.follow(cues, out);
+        self.fun_pending = false;
+        self.release();
+    }
+
+    /// Rocky is nobody's actor any more.
+    fn release(&mut self) {
+        self.nap_after = false;
+        self.errand = None;
+        self.float_again();
+        self.locomotion = None;
+        if self.brain.state() == BrainState::Activity {
+            if self.held {
+                self.brain.enter(BrainState::Dragged, None);
+            } else {
+                self.brain.roam();
+            }
+        }
+    }
+
+    /// Start whatever is due: first what the human asked for, then Rocky's own ideas.
+    fn maybe_start_activity(&mut self, out: &mut Vec<Output>) {
+        let state = self.brain.state();
+        if state != BrainState::Sleeping {
+            self.bedtime = false;
+        }
+        if !self.is_stage_clear() || !self.queue.is_empty() {
+            return;
+        }
+        if state.is_free() {
+            if self.start_fun(out) {
+                return;
+            }
+            if let Some(break_time) = self.cascade_due.take()
+                && self.stage_with(|d, s| d.tip_dominoes(1.0, break_time, s), out)
+            {
+                return;
+            }
+        }
+        // A nap he took by himself ends for something worth getting up for.
+        let napping = state == BrainState::Sleeping && !self.bedtime;
+        if !(state == BrainState::Roaming || napping) || self.settings.free_roam {
+            return;
+        }
+        if self.companion.is_focusing() {
+            if self.domino_ms == 0 && self.director.dominoes() < MAX_DOMINOES {
+                self.domino_ms = DOMINO_EVERY_MS;
+                if self.stage_with(|d, s| d.place_domino(s), out) {
+                    self.nap_after = napping;
+                }
+            }
+            return;
+        }
+        if self.ship_was_parked() && self.ship_in_reach() {
+            self.ship_move = None;
+            self.begin(ActivityKind::ValetParking, SPONTANEOUS_GAIN, out);
+        } else if self.human_is_away() {
+            self.watch_gap_ms = WATCH_GAP_MS;
+            self.begin(ActivityKind::NightWatch, SPONTANEOUS_GAIN, out);
+        } else if state == BrainState::Roaming && self.cursor_invites() {
+            self.contact_gap_ms = CONTACT_GAP_MS;
+            self.begin(ActivityKind::CursorFirstContact, SPONTANEOUS_GAIN, out);
+        }
+    }
+
+    /// "Do Something Fun!": surprise the human, if they asked for it.
+    fn start_fun(&mut self, out: &mut Vec<Output>) -> bool {
+        if !self.fun_pending || !self.is_stage_clear() {
+            return false;
+        }
+        self.fun_pending = false;
+        let kind = self.director.pick(self.ship_in_reach(), true);
+        self.begin(kind, 1.0, out)
+    }
+
+    /// The ship window moved a good way and has come to rest.
+    fn ship_was_parked(&self) -> bool {
+        match (self.ship_move, self.ship_rect) {
+            (Some(m), Some(now)) => {
+                let by = now.top_left() - m.from.top_left();
+                m.quiet_ms >= VALET_AFTER_MS && by.x.abs() + by.y.abs() >= VALET_MIN_PX
+            }
+            _ => false,
+        }
+    }
+
+    fn human_is_away(&self) -> bool {
+        let late = activities::is_late_night(self.now_ms, self.utc_offset_min);
+        let idle = if late {
+            WATCH_NIGHT_IDLE_MS
+        } else {
+            WATCH_IDLE_MS
+        };
+        self.cursor.is_some() && self.cursor_still_ms >= idle && self.watch_gap_ms == 0
+    }
+
+    /// The cursor just came to rest in the lower part of Rocky's monitor.
+    fn cursor_invites(&self) -> bool {
+        let (Some(at), Some(m)) = (self.cursor, self.stage) else {
+            return false;
+        };
+        let low = m.work.bottom as f32 - m.work.height() as f32 * CONTACT_LOWER;
+        let (x, y) = (at.x.round() as i32, at.y.round() as i32);
+        self.director.is_rested()
+            && self.contact_gap_ms == 0
+            && CONTACT_PAUSE_MS.contains(&self.cursor_still_ms)
+            && m.bounds.contains(IVec2::new(x, y))
+            && at.y >= low
+    }
+
+    fn cursor_moved(&mut self, pos: Vec2) {
+        if pos.is_finite() && self.cursor != Some(pos) {
+            self.cursor = Some(pos);
+            self.cursor_still_ms = 0;
+        }
+    }
+
+    /// A knock on (or just above) the taskbar: part of the show, a push for the dominoes,
+    /// or, three times in a row, an invitation to have a look inside.
+    fn knock(&mut self, pos: Vec2, out: &mut Vec<Output>) {
+        if !pos.is_finite() || !self.is_visible() || self.held {
+            return;
+        }
+        if self.director.is_running() {
+            self.director.knock(pos);
+            return;
+        }
+        let state = self.brain.state();
+        let reachable = state.is_free() || state == BrainState::Sleeping;
+        if self.director.field().touched(pos) {
+            self.brain.note_activity();
+            if !(reachable && self.stage_with(|d, s| d.tip_dominoes(1.0, false, s), out)) {
+                self.cascade_due = Some(false);
+            }
+            return;
+        }
+        let k = &mut self.knocks;
+        let again = k.since_ms <= KNOCK_GAP_MS && k.at.distance(pos) <= KNOCK_NEAR_PX;
+        k.count = if again { k.count + 1 } else { 1 };
+        (k.at, k.since_ms) = (pos, 0);
+        if k.count >= 3 {
+            k.count = 0;
+            if reachable && !self.companion.is_focusing() {
+                self.brain.note_activity();
+                self.begin(ActivityKind::CrawlspaceInspection, 1.0, out);
+            }
+        }
+    }
+
+    /// Show what is on stage now, if it changed.
+    fn sync_scene(&mut self, out: &mut Vec<Output>) {
+        let scene = if self.is_visible() {
+            self.director.scene(&self.senses(0, &[]))
+        } else {
+            None
+        };
+        if scene != self.scene_sent {
+            out.push(
+                scene
+                    .clone()
+                    .map_or(Output::HideActivity, Output::ShowActivity),
+            );
+            self.scene_sent = scene;
+        }
     }
 
     // ------------------------------------------------------------ petting ------------
@@ -1622,8 +2257,13 @@ impl<B: PetBody> Pet<B> {
     // ------------------------------------------------------------ outputs ------------
 
     fn head(&self) -> IVec2 {
+        if let Some(at) = self.director.speaks_from() {
+            return at.round();
+        }
         let (foot, _) = self.body.pose();
-        head_anchor(foot.round(), self.body.scale().max(1))
+        let scale = self.body.scale().max(1);
+        let lift = self.director.bubble_lift() * scale as i32;
+        head_anchor(foot.round(), scale) - IVec2::new(0, lift)
     }
 
     fn show_bubble(&mut self, text: impl Into<String>, ms: Option<u32>, out: &mut Vec<Output>) {
@@ -1711,11 +2351,13 @@ impl<B: PetBody> Pet<B> {
             if self.brain.state() == BrainState::Stunt {
                 self.cancel_stunt();
             }
+            self.clear_stage(out);
             self.landing_ms = None;
             self.close_panel(out);
             self.hide_bubble(out);
             self.brain.enter(BrainState::Hidden, None);
             self.sync_prop(out);
+            self.sync_scene(out);
         } else if !hide && hidden {
             self.brain.note_activity();
             if self.state.first_run {
@@ -1750,7 +2392,7 @@ impl<B: PetBody> Pet<B> {
         }
         let want = match self.brain.state() {
             BrainState::Roaming => Some(Locomotion::Roam),
-            BrainState::Dragged | BrainState::Stunt => None,
+            BrainState::Dragged | BrainState::Stunt | BrainState::Activity => None,
             _ => Some(Locomotion::Stop),
         };
         match want {
@@ -1778,8 +2420,12 @@ impl<B: PetBody> Pet<B> {
     }
 
     fn desired_hz(&self) -> u32 {
-        let state = self.brain.state();
-        let resting = state == BrainState::Sleeping || state == BrainState::Idle;
+        // In the quiet stretches of a night watch nothing moves either.
+        let resting = !self.director.is_animating()
+            && matches!(
+                self.brain.state(),
+                BrainState::Sleeping | BrainState::Idle | BrainState::Activity
+            );
         if self.has_monitors && (self.hidden_any() || resting) {
             LOW_POWER_HZ
         } else {
@@ -1791,10 +2437,16 @@ impl<B: PetBody> Pet<B> {
     /// timer rate, the petting sparkle, the open ship, and a `SaveState` when something
     /// worth keeping changed.
     fn sync(&mut self, out: &mut Vec<Output>) {
+        if self.brain.state() != BrainState::Activity && self.director.is_running() {
+            // Something else took Rocky: nobody is left to play this.
+            self.snatch_from_activity(out);
+            self.locomotion = None;
+        }
         self.sync_body();
         // Whatever ended a stunt or a climb (a drag, a nap, a hidden Rocky, Free Roam, the
         // ship going away) takes its prop down in the same breath.
         self.sync_prop(out);
+        self.sync_scene(out);
         let sparkle = if self.hidden_any() {
             0.0
         } else {

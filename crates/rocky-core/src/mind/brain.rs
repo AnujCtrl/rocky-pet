@@ -46,6 +46,8 @@ pub enum BrainState {
     Greeting,
     Thinking,
     Stunt,
+    /// Busy with one of his activities (`mind::activities`); its director says when it ends.
+    Activity,
 }
 
 impl BrainState {

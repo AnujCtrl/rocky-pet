@@ -27,6 +27,7 @@ use serde_json::Value;
 
 use crate::anim::{AnimKey, Sound};
 use crate::geom::{IRect, IVec2, Monitor, Vec2};
+use crate::mind::activities::ActivityScene;
 use crate::settings::Settings;
 
 /// Everything the shell tells the core.
@@ -91,6 +92,15 @@ pub enum Input {
     /// The cursor rubbed across Rocky (hover-petting) at `cursor`. Send it on every mouse
     /// move over his opaque pixels; the core throttles it.
     RockyPetStroke { cursor: Vec2 },
+    /// The cursor is at `pos`, wherever it is on the desktop. Send it on change only and
+    /// throttled (10 to 20 times a second is plenty); the core counts how long it rests.
+    /// Rocky uses it to say hello, to notice a peek behind his lunch screen, to hook it
+    /// while fishing and to end his night watch.
+    CursorMoved { pos: Vec2 },
+    /// A left click at `pos` on or just above the taskbar (or on something from the current
+    /// [`ActivityScene`]), outside Rocky's own pixels. The activity window is click-through,
+    /// so the shell only observes these clicks and never swallows them.
+    TaskbarKnock { pos: Vec2 },
 }
 
 /// Menu items shared by the tray menu and Rocky's right-click menu.
@@ -114,10 +124,13 @@ pub enum MenuCmd {
     /// "Open Blip-A Ship": show (or focus) Rocky's ship window. Appended last so every older
     /// menu id stays the same.
     OpenShip,
+    /// "Do Something Fun!": start a random activity (`mind::activities`) right away.
+    /// Appended last, like `OpenShip`.
+    RandomActivity,
 }
 
 impl MenuCmd {
-    pub const ALL: [MenuCmd; 14] = [
+    pub const ALL: [MenuCmd; 15] = [
         Self::Pet,
         Self::AskQuestion,
         Self::GiveGift,
@@ -132,6 +145,7 @@ impl MenuCmd {
         Self::ToggleHide,
         Self::Quit,
         Self::OpenShip,
+        Self::RandomActivity,
     ];
 
     /// A stable, non-zero Win32 menu item id (`1 + position in ALL`).
@@ -222,6 +236,14 @@ pub enum Output {
     /// Warm-petting sparkles around Rocky: 0.0 = off, up to 1.0 = most. Pass it to
     /// `gfx::sprites::render_rocky_fx`; sent on change only.
     SetPetSparkle(f32),
+    /// Show the activity scene, or update it (re-sent on every change, up to once a tick
+    /// while something moves). Draw it with `gfx::activity_view::render_activity` at Rocky's
+    /// scale into one click-through window directly **above** Rocky's window and below the
+    /// bubble. While `rocky_clip_y` is set, cut Rocky's sprite off below that row with
+    /// `gfx::activity_view::clip_below`.
+    ShowActivity(ActivityScene),
+    /// The stage is empty: hide the activity window.
+    HideActivity,
 }
 
 /// The question / gift panel (rendered by `gfx::PanelView`).
@@ -517,7 +539,7 @@ mod tests {
 
     #[test]
     fn open_ship_is_menu_command_fourteen() {
-        assert_eq!(MenuCmd::ALL.len(), 14);
+        assert_eq!(MenuCmd::ALL.len(), 15);
         assert_eq!(MenuCmd::OpenShip.id(), 14);
         assert_eq!(MenuCmd::from_id(14), Some(MenuCmd::OpenShip));
         // Appending kept every older id where it was.

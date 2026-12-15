@@ -35,6 +35,9 @@ pub use audio::Mixer;
 pub use geom::{IRect, IVec2, Monitor, Vec2};
 pub use gfx::{Canvas, Frame, Sprites};
 pub use io::{BondData, ChipItem, Input, MenuCmd, Output, PanelModel, PersistedState, Prop};
+pub use mind::activities::{
+    ActivityKind, ActivityPhase, ActivityProp, ActivityScene, CarriedItem, HatchState,
+};
 pub use pet::Pet;
 pub use settings::Settings;
 
