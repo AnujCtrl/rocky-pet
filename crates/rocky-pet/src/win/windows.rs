@@ -44,6 +44,8 @@ pub const WM_APP_SHOW: u32 = WM_APP + 1;
 pub const WM_APP_TRAY: u32 = WM_APP + 2;
 /// Re-read the monitors (posted when a display message arrived while the app was busy).
 pub const WM_APP_REFRESH_MONITORS: u32 = WM_APP + 3;
+/// The updater has something to say (see `update.rs`).
+pub const WM_APP_UPDATE: u32 = WM_APP + 4;
 
 /// Which window a message is for (stored in `GWLP_USERDATA`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

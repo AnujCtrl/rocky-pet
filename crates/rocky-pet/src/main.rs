@@ -18,6 +18,8 @@
 //! | [`pointer`] | the cursor elsewhere: throttled `CursorMoved`s, `TaskbarKnock`s |
 //! | [`crashlog`] | `crash.log` entry format |
 //! | [`selftest_core`] | the `--selftest` report and headless rocky-core checks |
+//! | [`release`] | which release this exe is (decided by `build.rs`) |
+//! | [`update`] | self-update: checks, downloads, the swap and its way back |
 //!
 //! Release builds use the GUI subsystem (no console window); debug builds keep the
 //! console so `println!` debugging works.
@@ -42,6 +44,8 @@ mod petting;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod pointer;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod release;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod screen;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod selftest_core;
@@ -49,6 +53,8 @@ mod selftest_core;
 mod ship_place;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod timing;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod update;
 
 #[cfg(windows)]
 mod win;
@@ -67,7 +73,7 @@ fn main() {
 #[cfg(not(windows))]
 fn headless_main(opts: &cli::Opts) -> i32 {
     if opts.version {
-        println!("RockyPet {}", rocky_core::VERSION);
+        println!("{}", release::version_line(release::VERSION));
         return 0;
     }
     if opts.help {

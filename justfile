@@ -3,6 +3,7 @@
 #   just test      unit + golden tests (Linux)
 #   just clippy    rustfmt check + clippy for Linux and the Windows MSVC target
 #   just win       cross-build target/x86_64-pc-windows-gnu/release/RockyPet.exe
+#   just win v0.1.0-rc.2   ...as that release (an untagged build never updates itself)
 #   just smoke     `just win`, then `RockyPet.exe --selftest` under wine in a 1080p Xvfb
 #   just wine      `just win`, then run Rocky under wine on your desktop
 #   just scene     render rocky-core's scene snapshots to PNG
@@ -41,11 +42,12 @@ clippy:
 pytest:
     python3 -m pytest -q
 
-# Cross-build RockyPet.exe (release, x86_64-pc-windows-gnu) for wine.
-win: _gnu-toolchain
+# Cross-build RockyPet.exe (release, x86_64-pc-windows-gnu) for wine; `tag` makes it that release.
+win tag="": _gnu-toolchain
     #!/usr/bin/env bash
     set -euo pipefail
     cd "{{ root }}"
+    export ROCKYPET_RELEASE_TAG="{{ tag }}"
     if command -v x86_64-w64-mingw32-gcc >/dev/null; then
         cargo build --release --locked -p rocky-pet --target {{ gnu }}
     else

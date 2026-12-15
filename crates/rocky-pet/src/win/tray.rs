@@ -74,7 +74,7 @@ impl Tray {
         Self {
             hwnd,
             icon,
-            tip: format!("Rocky {}", rocky_core::VERSION),
+            tip: format!("Rocky {}", crate::release::VERSION),
             added: false,
         }
     }

@@ -7,8 +7,10 @@ use std::time::Instant;
 use rocky_core::gfx::{render_rocky, render_rocky_fx, render_rocky_glow};
 use rocky_core::{
     AnimClock, AnimKey, AnimState, Canvas, IRect, Input, Mixer, Monitor, Output, PersistedState,
-    Pet, Settings, Sprites, VERSION,
+    Pet, Settings, Sprites,
 };
+
+use crate::release::VERSION;
 
 /// Process exit code of a probe that hit a Phase 0 `todo!()` stub of rocky-core.
 pub const EXIT_CORE_STUB: i32 = 77;

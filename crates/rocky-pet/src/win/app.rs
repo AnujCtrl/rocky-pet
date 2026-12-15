@@ -43,11 +43,12 @@ use super::settings_dlg::SettingsDlg;
 use super::ship_win::ShipWin;
 use super::single_instance::{self, Instance};
 use super::tray::{self, Tray};
+use super::update::{self, Updater};
 use super::util::{
     cursor_if_known, cursor_pos, debug_log, loword, primary_button, utc_offset_min, wparam_point,
 };
 use super::windows::{
-    self as wins, Kind, Overlay, WM_APP_REFRESH_MONITORS, WM_APP_SHOW, WM_APP_TRAY,
+    self as wins, Kind, Overlay, WM_APP_REFRESH_MONITORS, WM_APP_SHOW, WM_APP_TRAY, WM_APP_UPDATE,
 };
 use super::{fullscreen, monitors, panic, paths};
 use crate::bubble_place::{BubblePlacer, Placed};
@@ -195,6 +196,8 @@ pub struct App {
     pub audio: AudioOut,
     pub store: Store,
     pub settings_dlg: Option<SettingsDlg>,
+    /// Does nothing unless [`run`] puts a live one here.
+    pub updater: Updater,
     clock: TickClock,
     tick_hz: u32,
     fullscreen: bool,
@@ -281,6 +284,7 @@ impl App {
             audio: AudioOut::start(),
             store: Store::new(paths),
             settings_dlg: None,
+            updater: Updater::default(),
             clock: TickClock::new(),
             tick_hz: DEFAULT_TICK_HZ,
             fullscreen: false,
@@ -426,6 +430,8 @@ impl App {
             Output::SetPetSparkle(level) => self.set_pet_sparkle(level),
             Output::ShowActivity(scene) => self.show_activity(&scene),
             Output::HideActivity => self.hide_activity(),
+            Output::CheckForUpdates => self.check_for_updates(),
+            Output::InstallUpdate => self.install_update(),
         }
     }
 
@@ -676,6 +682,10 @@ impl App {
                 WM_CONTEXTMENU => Reply::Menu(wparam_point(wp)),
                 _ => Reply::Ret(0),
             },
+            WM_APP_UPDATE => {
+                self.on_update_message();
+                Reply::Ret(0)
+            }
             WM_DISPLAYCHANGE | WM_DPICHANGED | WM_APP_REFRESH_MONITORS => {
                 self.refresh_monitors(false);
                 Reply::Ret(0)
@@ -787,6 +797,7 @@ impl App {
         if !self.tray.added && self.polls.is_multiple_of(TRAY_RETRY_POLLS) {
             self.tray.add();
         }
+        self.poll_updates();
     }
 
     /// Re-assert z-order: Rocky topmost, the prop just under him, the activity just above
@@ -965,7 +976,7 @@ fn show_menu(at: IVec2) {
     let Ok((owner, entries)) = with_app(|a| {
         (
             a.ctl,
-            menu_model::entries(&a.tray_state, a.settings.free_roam),
+            menu_model::entries(&a.tray_state, a.settings.free_roam, a.updater.offer()),
         )
     }) else {
         return;
@@ -1000,7 +1011,7 @@ pub fn run(opts: &Opts) -> i32 {
     let paths = paths::data_paths();
     panic::install(paths.crash_log.clone(), false);
     single_instance::set_app_user_model_id();
-    let _instance = match single_instance::acquire() {
+    let mut instance = match single_instance::acquire() {
         Instance::AlreadyRunning => {
             single_instance::wake_running_instance();
             return 0;
@@ -1011,6 +1022,10 @@ pub fn run(opts: &Opts) -> i32 {
             None
         }
     };
+    // Before anything is on screen: install a waiting update.
+    let Some(updater) = update::begin(opts, &paths, &mut instance) else {
+        return 0;
+    };
     init_common_controls();
     if opts.autostart {
         debug_log("started from the Run key (--autostart)");
@@ -1018,13 +1033,14 @@ pub fn run(opts: &Opts) -> i32 {
     if !opts.unknown.is_empty() {
         debug_log(&format!("ignoring arguments {:?}", opts.unknown));
     }
-    let app = match App::create(paths) {
+    let mut app = match App::create(paths) {
         Ok(app) => app,
         Err(e) => {
             debug_log(&e);
             return 1;
         }
     };
+    app.updater = updater;
     APP.with(|cell| *cell.borrow_mut() = Some(app));
     let _ = with_app(App::start);
     message_loop();
@@ -1032,6 +1048,9 @@ pub fn run(opts: &Opts) -> i32 {
     let app = APP.with(|cell| cell.borrow_mut().take());
     if let Some(mut app) = app {
         app.shutdown();
+        let updater = std::mem::take(&mut app.updater);
+        drop(app);
+        updater.end(&mut instance);
     }
     0
 }

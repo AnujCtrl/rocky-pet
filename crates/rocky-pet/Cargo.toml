@@ -35,6 +35,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Dwm",             # DWMWA_CLOAKED in the fullscreen probe
     "Win32_System_Diagnostics_Debug", # OutputDebugStringW
     "Win32_System_Time",              # GetTimeZoneInformation (the base-6 clock's local time)
+    "Win32_Networking_WinHttp",       # the updater's downloads
+    "Win32_Security_Cryptography",    # BCryptHash (SHA-256 of a download)
+    "Win32_Storage_FileSystem",       # MoveFileExW (replacing the exe in one step)
 ] }
 
 [build-dependencies]

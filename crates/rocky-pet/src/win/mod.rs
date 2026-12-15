@@ -14,24 +14,30 @@
 //! | [`monitors`], [`fullscreen`] | `EnumDisplayMonitors` + DPI; the fullscreen-app probe |
 //! | [`audio_out`] | the `waveOut` thread driven by `rocky_core::Mixer` |
 //! | [`single_instance`], [`paths`], [`panic`] | mutex + AUMID; `%APPDATA%\RockyPet`; `crash.log` |
-//! | [`selftest`] | `--selftest` |
+//! | [`update`] | self-update: the worker thread, the helper process, the uninstall key |
+//! | [`http`], [`process`] | what it needs: WinHTTP GETs, silent `CreateProcessW` |
+//! | [`selftest`], [`update_probe`] | `--selftest` |
 
 pub mod app;
 pub mod audio_out;
 pub mod autostart;
 pub mod fullscreen;
 pub mod hotkey;
+pub mod http;
 pub mod input;
 pub mod menu;
 pub mod monitors;
 pub mod panic;
 pub mod paths;
+pub mod process;
 pub mod selftest;
 pub mod settings_dlg;
 pub mod ship_win;
 pub mod single_instance;
 pub mod surface;
 pub mod tray;
+pub mod update;
+pub mod update_probe;
 pub mod util;
 pub mod windows;
 
@@ -43,14 +49,20 @@ pub fn main(opts: Opts) -> i32 {
         util::attach_parent_console();
     }
     if opts.version {
-        println!("RockyPet {}", rocky_core::VERSION);
+        println!("{}", crate::release::version_line(crate::release::VERSION));
         return 0;
     }
     if opts.help {
         println!("{USAGE}");
         return 0;
     }
+    if opts.finish_update {
+        return update::run_helper(&paths::data_paths());
+    }
     if let Some(name) = &opts.probe {
+        if let Some(code) = update_probe::run(name) {
+            return code;
+        }
         return selftest::run_probe(name);
     }
     if opts.selftest {

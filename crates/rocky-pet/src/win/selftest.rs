@@ -218,6 +218,7 @@ pub fn run() -> i32 {
     for name in PROBES {
         child_probe(&mut r, name, &scratch.0);
     }
+    child_probe(&mut r, "update", &scratch.0);
 
     // SAFETY: our controller.
     unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(ctl) };
