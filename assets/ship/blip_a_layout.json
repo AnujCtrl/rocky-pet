@@ -1,267 +1,269 @@
 {
-  "width": 820,
-  "height": 520,
-  "roof_y": 61,
-  "roof_left": 266,
-  "roof_right": 594,
-  "roof_front_y": 64.0,
-  "roof_back_y": 58.99,
+  "pixel_scale_1x": true,
+  "display_scale": 2,
+  "width": 410,
+  "height": 260,
+  "roof_y": 31,
+  "roof_left": 130,
+  "roof_right": 300,
+  "roof_front_y": 31.0,
+  "roof_back_y": 31.0,
   "trophy_pods": [
     {
       "id": "astrophage_vial",
-      "cx": 320,
-      "cy": 132,
-      "radius": 30,
-      "label_y": 167,
+      "cx": 160,
+      "cy": 66,
+      "radius": 14,
+      "label_y": 84,
       "hex": [
         [
-          356.0,
-          132.0
+          177.0,
+          66.0
         ],
         [
-          338.0,
-          163.2
+          168.5,
+          80.72
         ],
         [
-          302.0,
-          163.2
+          151.5,
+          80.72
         ],
         [
-          284.0,
-          132.0
+          143.0,
+          66.0
         ],
         [
-          302.0,
-          100.8
+          151.5,
+          51.28
         ],
         [
-          338.0,
-          100.8
+          168.5,
+          51.28
         ]
       ]
     },
     {
       "id": "xenonite_prism",
-      "cx": 430,
-      "cy": 124,
-      "radius": 30,
-      "label_y": 159,
+      "cx": 215,
+      "cy": 62,
+      "radius": 14,
+      "label_y": 80,
       "hex": [
         [
-          466.0,
-          124.0
+          232.0,
+          62.0
         ],
         [
-          448.0,
-          155.2
+          223.5,
+          76.72
         ],
         [
-          412.0,
-          155.2
+          206.5,
+          76.72
         ],
         [
-          394.0,
-          124.0
+          198.0,
+          62.0
         ],
         [
-          412.0,
-          92.8
+          206.5,
+          47.28
         ],
         [
-          448.0,
-          92.8
+          223.5,
+          47.28
         ]
       ]
     },
     {
       "id": "tape_measure",
-      "cx": 540,
-      "cy": 138,
-      "radius": 30,
-      "label_y": 173,
+      "cx": 270,
+      "cy": 69,
+      "radius": 14,
+      "label_y": 87,
       "hex": [
         [
-          576.0,
-          138.0
+          287.0,
+          69.0
         ],
         [
-          558.0,
-          169.2
+          278.5,
+          83.72
         ],
         [
-          522.0,
-          169.2
+          261.5,
+          83.72
         ],
         [
-          504.0,
-          138.0
+          253.0,
+          69.0
         ],
         [
-          522.0,
-          106.8
+          261.5,
+          54.28
         ],
         [
-          558.0,
-          106.8
+          278.5,
+          54.28
         ]
       ]
     },
     {
       "id": "hail_mary_model",
-      "cx": 322,
-      "cy": 370,
-      "radius": 30,
-      "label_y": 405,
+      "cx": 161,
+      "cy": 185,
+      "radius": 14,
+      "label_y": 203,
       "hex": [
         [
-          358.0,
-          370.0
+          178.0,
+          185.0
         ],
         [
-          340.0,
-          401.2
+          169.5,
+          199.72
         ],
         [
-          304.0,
-          401.2
+          152.5,
+          199.72
         ],
         [
-          286.0,
-          370.0
+          144.0,
+          185.0
         ],
         [
-          304.0,
-          338.8
+          152.5,
+          170.28
         ],
         [
-          340.0,
-          338.8
+          169.5,
+          170.28
         ]
       ]
     },
     {
       "id": "friendship_badge",
-      "cx": 430,
-      "cy": 382,
-      "radius": 30,
-      "label_y": 417,
+      "cx": 215,
+      "cy": 191,
+      "radius": 14,
+      "label_y": 209,
       "hex": [
         [
-          466.0,
-          382.0
+          232.0,
+          191.0
         ],
         [
-          448.0,
-          413.2
+          223.5,
+          205.72
         ],
         [
-          412.0,
-          413.2
+          206.5,
+          205.72
         ],
         [
-          394.0,
-          382.0
+          198.0,
+          191.0
         ],
         [
-          412.0,
-          350.8
+          206.5,
+          176.28
         ],
         [
-          448.0,
-          350.8
+          223.5,
+          176.28
         ]
       ]
     },
     {
       "id": "eridian_star_chart",
-      "cx": 538,
-      "cy": 364,
-      "radius": 30,
-      "label_y": 399,
+      "cx": 269,
+      "cy": 182,
+      "radius": 14,
+      "label_y": 200,
       "hex": [
         [
-          574.0,
-          364.0
+          286.0,
+          182.0
         ],
         [
-          556.0,
-          395.2
+          277.5,
+          196.72
         ],
         [
-          520.0,
-          395.2
+          260.5,
+          196.72
         ],
         [
-          502.0,
-          364.0
+          252.0,
+          182.0
         ],
         [
-          520.0,
-          332.8
+          260.5,
+          167.28
         ],
         [
-          556.0,
-          332.8
+          277.5,
+          167.28
         ]
       ]
     }
   ],
   "hub_rect": [
-    285,
-    198,
-    290,
-    104
+    148,
+    101,
+    134,
+    49
   ],
   "hub_outline": [
     [
-      276.7,
-      189.0
+      141.04,
+      99.0
     ],
     [
-      583.3,
-      189.0
+      288.96,
+      99.0
     ],
     [
-      616.9,
-      250.5
+      303.31,
+      125.25
     ],
     [
-      583.3,
-      312.0
+      288.96,
+      151.5
     ],
     [
-      276.7,
-      312.0
+      141.04,
+      151.5
     ],
     [
-      243.1,
-      250.5
+      126.69,
+      125.25
     ]
   ],
   "controls_anchor": {
-    "minimize_cx": 604,
-    "minimize_cy": 95,
-    "close_cx": 630,
-    "close_cy": 95,
-    "button_radius": 7,
-    "action_bar_y": 289,
-    "action_bar_cx": 430,
-    "action_bar_w": 278,
-    "action_bar_h": 18
+    "minimize_cx": 301,
+    "minimize_cy": 49,
+    "close_cx": 317,
+    "close_cy": 49,
+    "button_radius": 4,
+    "action_bar_y": 143,
+    "action_bar_cx": 215,
+    "action_bar_w": 128,
+    "action_bar_h": 10
   },
   "png": "blip_a_hull.png",
-  "alpha": "straight (un-premultiplied); premultiply before UpdateLayeredWindow",
+  "alpha": "0 or 255 only; scale by display_scale with nearest neighbour",
   "camera": {
     "projection": "orthographic",
-    "pitch_deg": 8.0,
-    "px_per_unit": 100.0
+    "pitch_deg": 6.0,
+    "px_per_unit": 50.0
   },
   "pod_shape": {
     "hexagon": "flat-top",
-    "alcove_circumradius": 36.0,
-    "collar_circumradius": 44.0
+    "alcove_circumradius": 17.0,
+    "collar_circumradius": 25.0
   },
-  "trophy_size": 64,
+  "trophy_size": 32,
   "trophies": [
     "trophies/astrophage_vial.png",
     "trophies/xenonite_prism.png",
@@ -271,35 +273,35 @@
     "trophies/eridian_star_chart.png"
   ],
   "hub_mean_rgb": [
-    14.6,
-    15.4,
-    18.1
+    15.0,
+    22.0,
+    28.0
   ],
-  "transparent_ratio": 0.524,
+  "transparent_ratio": 0.5054,
   "corner_transparency": {
-    "top_left": 0.9401,
-    "top_right": 0.9251,
-    "bottom_left": 0.9199,
-    "bottom_right": 0.8917
+    "top_left": 0.9511,
+    "top_right": 0.8625,
+    "bottom_left": 0.9094,
+    "bottom_right": 0.8492
   },
   "channels": {
     "left_channel": {
       "box": [
         0,
-        200,
-        226,
-        118
+        100,
+        113,
+        59
       ],
       "transparent": 1.0
     },
     "right_channel": {
       "box": [
-        650,
-        200,
-        170,
-        118
+        325,
+        100,
+        85,
+        59
       ],
-      "transparent": 0.9958
+      "transparent": 0.9767
     }
   }
 }
