@@ -207,12 +207,21 @@ Copy-Item -LiteralPath (Join-Path $Root "target/$Target/release/RockyPet.exe") -
 Write-Host "built: $(Assert-Identity $exeOut $identity)"
 
 Write-Step 'RockyPet.exe --selftest'
-# Capturing stdout makes PowerShell wait for the GUI-subsystem exe to exit.
-$report = @(& $exeOut --selftest)
-$selftestExit = $LASTEXITCODE
+# RockyPet.exe is a GUI-subsystem exe, and PowerShell does not wait for one it merely
+# captures: on the first CI run `@(& $exeOut --selftest)` returned at once with no output
+# and a stale exit code, and the installer then found Rocky "currently running".
+# Start-Process -Wait blocks until the exe and the probes it starts have all exited.
+$selftestOut = Join-Path $Out 'selftest.txt'
+$selftestErr = Join-Path $Out 'selftest.stderr.txt'
+$p = Start-Process -FilePath $exeOut -ArgumentList '--selftest' -Wait -PassThru `
+  -RedirectStandardOutput $selftestOut -RedirectStandardError $selftestErr
+$selftestExit = $p.ExitCode
+$report = @(Get-Content -LiteralPath $selftestOut -ErrorAction SilentlyContinue)
 $report | Out-Host
-$report | Set-Content -LiteralPath (Join-Path $Out 'selftest.txt') -Encoding utf8
+Get-Content -LiteralPath $selftestErr -ErrorAction SilentlyContinue | Out-Host
 $verdict = ($report | Where-Object { $_ -like 'selftest: RockyPet *' } | Select-Object -Last 1)
+# No verdict line means the selftest never really ran; never package on that.
+if (-not $verdict) { throw "RockyPet.exe --selftest printed no verdict (exit $selftestExit)" }
 Add-Summary "### RockyPet $version`n`n**--selftest** (exit $selftestExit): ``$verdict```n`n<details><summary>report</summary>`n`n``````text`n$($report -join "`n")`n```````n`n</details>`n"
 if ($selftestExit -ne 0) { throw "RockyPet.exe --selftest exited with $selftestExit" }
 
