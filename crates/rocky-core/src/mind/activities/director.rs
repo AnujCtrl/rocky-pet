@@ -690,9 +690,7 @@ impl Director {
             _ => run.act.props(s),
         };
         // A domino he was just putting down stands now.
-        for lift in &mut self.field.lift {
-            *lift = 0.0;
-        }
+        self.field.lift.fill(0.0);
         let own_line = run.kind == ActivityKind::DominoLine && !run.quiet;
         if own_line {
             props.extend(self.field.prop());

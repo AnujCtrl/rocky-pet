@@ -115,7 +115,7 @@ fn rgba_png(w: u32, h: u32, paint: impl Fn(u32, u32) -> [u8; 4]) -> Vec<u8> {
 fn frame_stats(frames: &[&Frame]) -> (u64, u64, u64) {
     let (mut b, mut a, mut ink) = (0u64, 0u64, 0u64);
     for f in frames {
-        for p in f.px.chunks_exact(4) {
+        for p in f.px.as_chunks::<4>().0.iter() {
             b += u64::from(p[0]);
             a += u64::from(p[3]);
             ink += u64::from(p[3] != 0);
@@ -257,7 +257,7 @@ fn sprites_every_frame_is_96px_premultiplied_bgra() {
     for state in AnimState::WITH_SHEET {
         for f in all_frames(state) {
             assert_eq!((f.w, f.h, f.px.len()), (TILE_PX, TILE_PX, 96 * 96 * 4));
-            for p in f.px.chunks_exact(4) {
+            for p in f.px.as_chunks::<4>().0.iter() {
                 assert!(
                     p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3],
                     "{state:?}: {p:?} is not premultiplied"
@@ -953,9 +953,14 @@ fn text_draws_inside_its_measured_box() {
 fn text_is_drawn_in_the_requested_colour() {
     let mut c = Canvas::new(200, 40);
     text::draw_text(&mut c, "Rocky", 4, 4, 24.0, [0x3C, 0x32, 0x1E, 0xFF]);
-    let solid = c.px.chunks_exact(4).filter(|p| p[3] == 255).count();
+    let solid =
+        c.px.as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] == 255)
+            .count();
     assert!(solid > 20, "crisp glyph cores are fully covered");
-    for p in c.px.chunks_exact(4).filter(|p| p[3] == 255) {
+    for p in c.px.as_chunks::<4>().0.iter().filter(|p| p[3] == 255) {
         assert_eq!(unpremul([p[0], p[1], p[2], p[3]]), [0x3C, 0x32, 0x1E, 0xFF]);
     }
     let mut none = Canvas::new(50, 20);
@@ -1046,7 +1051,14 @@ fn bubble_corners_are_click_through_and_shadow_is_bottom_right() {
     assert_eq!(b.canvas.alpha(0, h - 1), 0);
     assert_eq!(b.canvas.alpha(w - 1, h - 1), 0);
     let shadow = premul(bubble::SHADOW);
-    let shadow_px = b.canvas.px.chunks_exact(4).filter(|p| *p == shadow).count();
+    let shadow_px = b
+        .canvas
+        .px
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| **p == shadow)
+        .count();
     assert!(shadow_px > 0);
     assert_eq!(
         b.canvas.pixel(w - 1, 20),
@@ -1527,7 +1539,7 @@ fn panel_ghost_is_a_translucent_chip() {
     let g = v.render_ghost(1);
     let r = v.chip_rect(1).unwrap();
     assert_eq!((g.w as i32, g.h as i32), (r.width() + 2, r.height() + 2));
-    let max_a = g.px.chunks_exact(4).map(|p| p[3]).max().unwrap();
+    let max_a = g.px.as_chunks::<4>().0.iter().map(|p| p[3]).max().unwrap();
     assert!(max_a < 255 && max_a > 150, "translucent ({max_a})");
     assert_eq!(g.alpha(0, 0), 0);
     assert_eq!(v.render_ghost(7), Canvas::default());
@@ -1674,13 +1686,15 @@ fn prop_ladder_rungs_stay_put_while_it_grows() {
 #[test]
 fn prop_ladder_has_outline_crystal_and_glowing_rungs() {
     let (c, _) = render_prop(&ladder(1.0), 2);
-    let has = |rgba: [u8; 4]| c.px.chunks_exact(4).any(|p| p == premul(rgba));
+    let has = |rgba: [u8; 4]| c.px.as_chunks::<4>().0.iter().any(|p| *p == premul(rgba));
     assert!(has(props_view::OUTLINE), "dark outline");
     assert!(has(props_view::AMBER), "amber rungs");
     assert!(has(props_view::AMBER_HOT), "hot rung centres");
     assert!(has(props_view::XENONITE), "teal crystal");
     let translucent =
-        c.px.chunks_exact(4)
+        c.px.as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[3] > 0 && p[3] < 255)
             .count();
     assert!(translucent > 100, "translucent Xenonite");
@@ -1696,8 +1710,8 @@ fn prop_ladder_sparkles_only_while_building() {
     let white = premul([255, 255, 255, 255]);
     let (building, _) = render_prop(&ladder(0.4), 2);
     let (done, _) = render_prop(&ladder(1.0), 2);
-    assert!(building.px.chunks_exact(4).any(|p| p == white));
-    assert!(!done.px.chunks_exact(4).any(|p| p == white));
+    assert!(building.px.as_chunks::<4>().0.contains(&white));
+    assert!(!done.px.as_chunks::<4>().0.contains(&white));
 }
 
 #[test]
@@ -1801,8 +1815,10 @@ fn prop_zipline_has_hex_crystal_anchors_at_both_ends() {
             );
         }
         let has_amber =
-            c.px.chunks_exact(4)
-                .any(|q| q == premul(props_view::AMBER_HOT));
+            c.px.as_chunks::<4>()
+                .0
+                .iter()
+                .any(|q| *q == premul(props_view::AMBER_HOT));
         assert!(has_amber, "amber crystal heart");
     }
 }
@@ -1886,7 +1902,9 @@ fn wav_parses_at_an_odd_alignment() {
     let w = parse_wav_pcm(&shifted[1..]).unwrap();
     let samples: Vec<i16> = w
         .data
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect();
     assert_eq!(samples, vec![1, -2, 300, i16::MIN, i16::MAX]);

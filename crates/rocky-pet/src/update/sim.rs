@@ -55,7 +55,7 @@ fn v(s: &str) -> Version {
 /// Good enough to tell files apart.
 fn digest(bytes: &[u8]) -> Digest {
     let mut out = [0; 32];
-    for (lane, chunk) in out.chunks_exact_mut(8).enumerate() {
+    for (lane, chunk) in out.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         let mut h = 0xcbf2_9ce4_8422_2325_u64 ^ lane as u64;
         for &b in bytes {
             h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);

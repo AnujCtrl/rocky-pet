@@ -763,15 +763,25 @@ mod tests {
     fn the_pictures_are_on_the_1x_grid_with_hard_edges() {
         let h = hull();
         assert_eq!(h.size(), IVec2::new(SHIP_W_1X, SHIP_H_1X));
-        assert!(h.px.chunks_exact(4).all(|p| p[3] == 255 || p == [0; 4]));
-        let open = h.px.chunks_exact(4).filter(|p| p[3] == 0).count();
+        assert!(
+            h.px.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[3] == 255 || *p == [0; 4])
+        );
+        let open = h.px.as_chunks::<4>().0.iter().filter(|p| p[3] == 0).count();
         let share = open as f32 / (SHIP_W_1X * SHIP_H_1X) as f32;
         assert!((0.50..0.51).contains(&share), "{share} is open desktop");
         for id in TrophyId::ALL {
             let t = trophy_picture(id);
             assert_eq!(t.size(), IVec2::new(TROPHY_1X, TROPHY_1X), "{id:?}");
             assert!(t.count_ink() > 150, "{id:?} has a real shape");
-            assert!(t.px.chunks_exact(4).all(|p| p[3] == 255 || p == [0; 4]));
+            assert!(
+                t.px.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|p| p[3] == 255 || *p == [0; 4])
+            );
         }
     }
 

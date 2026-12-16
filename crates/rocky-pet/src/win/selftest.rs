@@ -571,8 +571,10 @@ fn probe_panel(work: IRect) -> (i32, String) {
     render_rocky_glow(frame, scale, true, &mut glow);
     let ring_px = glow
         .px
-        .chunks_exact(4)
-        .zip(plain.px.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(plain.px.as_chunks::<4>().0)
         .filter(|(a, b)| a != b)
         .count();
     let mut rocky = Overlay::new(Kind::Rocky, std::ptr::null_mut());
@@ -759,7 +761,7 @@ impl SimTicks {
 
 /// Opaque pixels of a canvas.
 fn opaque_px(c: &Canvas) -> usize {
-    c.px.chunks_exact(4).filter(|p| p[3] != 0).count()
+    c.px.as_chunks::<4>().0.iter().filter(|p| p[3] != 0).count()
 }
 
 /// Run `steps` on a real `App` with a returning user (no first-run intro to wait for) and a

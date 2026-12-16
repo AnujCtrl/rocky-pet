@@ -310,7 +310,7 @@ impl Mixer {
         for v in &mut self.voices {
             let n = v.remaining().min(out.len());
             let bytes = &v.pcm[v.pos..v.pos + n * 2];
-            for (acc, b) in self.acc.iter_mut().zip(bytes.chunks_exact(2)) {
+            for (acc, b) in self.acc.iter_mut().zip(bytes.as_chunks::<2>().0) {
                 let s = i64::from(i16::from_le_bytes([b[0], b[1]]));
                 *acc += ((s * v.gain_q16) >> 16) as i32;
             }

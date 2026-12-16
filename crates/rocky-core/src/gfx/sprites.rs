@@ -38,7 +38,7 @@ impl Frame {
 
     /// True when every pixel is fully transparent.
     pub fn is_blank(&self) -> bool {
-        self.px.chunks_exact(4).all(|p| p[3] == 0)
+        self.px.as_chunks::<4>().0.iter().all(|p| p[3] == 0)
     }
 
     /// The frame flipped left to right.
@@ -46,7 +46,7 @@ impl Frame {
         let row = (self.w as usize * 4).max(4);
         let mut px = Vec::with_capacity(self.px.len());
         for line in self.px.chunks_exact(row) {
-            for p in line.chunks_exact(4).rev() {
+            for p in line.as_chunks::<4>().0.iter().rev() {
                 px.extend_from_slice(p);
             }
         }

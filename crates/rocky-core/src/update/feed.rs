@@ -28,7 +28,7 @@ impl Digest {
             return None;
         }
         let mut out = [0; 32];
-        for (byte, pair) in out.iter_mut().zip(hex.chunks_exact(2)) {
+        for (byte, pair) in out.iter_mut().zip(hex.as_chunks::<2>().0) {
             let nibble = |c: u8| char::from(c).to_digit(16);
             *byte = (nibble(pair[0])? * 16 + nibble(pair[1])?) as u8;
         }

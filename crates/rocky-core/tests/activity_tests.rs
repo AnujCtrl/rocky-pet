@@ -1965,7 +1965,9 @@ fn assert_clean(canvas: &Canvas, rect: IRect, what: &str) {
     assert!(
         canvas
             .px
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]),
         "{what}: premultiplied"
     );
@@ -2201,8 +2203,8 @@ fn every_item_has_an_icon_of_its_own() {
         render_carried_item(item, 2, &mut icon);
         assert!(icon.count_ink() > 100, "{item:?}");
         assert!(icon.w <= 48 && icon.h <= 48, "{item:?} fits his claw");
-        let solid = |p: &[u8]| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3];
-        assert!(icon.px.chunks_exact(4).all(solid), "{item:?}");
+        let solid = |p: &[u8; 4]| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3];
+        assert!(icon.px.as_chunks::<4>().0.iter().all(solid), "{item:?}");
         assert!(icons.iter().all(|i| i.px != icon.px), "{item:?} is unique");
         icons.push(icon);
     }

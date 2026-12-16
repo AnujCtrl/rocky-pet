@@ -214,7 +214,13 @@ fn sparkle_check(report: &mut Report, sprites: &Sprites) {
     for phase_ms in [0u64, 150, 300, 450, 600, 750] {
         render_rocky_fx(frame, scale, false, 0.75, phase_ms, &mut lit);
         let mut sparkle_px = 0;
-        for (a, b) in lit.px.chunks_exact(4).zip(plain.px.chunks_exact(4)) {
+        for (a, b) in lit
+            .px
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(plain.px.as_chunks::<4>().0)
+        {
             if a != b {
                 sparkle_px += 1;
                 body_untouched &= b[3] == 0;

@@ -343,7 +343,7 @@ impl Canvas {
         let (mut l, mut t, mut r, mut b) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
         for y in 0..self.h as i32 {
             let row = &self.px[y as usize * self.stride()..][..self.stride()];
-            for (x, p) in row.chunks_exact(4).enumerate() {
+            for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
                 if p[3] != 0 {
                     let x = x as i32;
                     l = l.min(x);
@@ -358,7 +358,12 @@ impl Canvas {
 
     /// Number of pixels with alpha > 0.
     pub fn count_ink(&self) -> usize {
-        self.px.chunks_exact(4).filter(|p| p[3] != 0).count()
+        self.px
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] != 0)
+            .count()
     }
 }
 
@@ -378,7 +383,7 @@ pub(crate) fn scale_into(src: &[u8], w: u32, h: u32, s: u32, out: &mut Canvas) {
             if s == 1 {
                 dst_row.copy_from_slice(src_row);
             } else {
-                for (x, chunk) in src_row.chunks_exact(4).enumerate() {
+                for (x, chunk) in src_row.as_chunks::<4>().0.iter().enumerate() {
                     let at = x * s as usize * 4;
                     for k in 0..s as usize {
                         dst_row[at + k * 4..at + k * 4 + 4].copy_from_slice(chunk);

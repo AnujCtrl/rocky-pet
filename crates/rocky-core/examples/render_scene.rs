@@ -304,7 +304,9 @@ fn save_png(canvas: &Canvas, path: &Path) {
     let mut writer = enc.write_header().expect("PNG header");
     let rgba: Vec<u8> = canvas
         .px
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| unpremul([p[0], p[1], p[2], p[3]]))
         .collect();
     writer.write_image_data(&rgba).expect("PNG data");
