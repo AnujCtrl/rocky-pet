@@ -1,0 +1,44 @@
+# FROZEN in Phase 0 (the rest of this crate belongs to W4).
+[package]
+name = "rocky-pet"
+version.workspace = true
+edition.workspace = true
+description = "RockyPet.exe: the Win32 shell around rocky-core"
+publish.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "RockyPet"
+path = "src/main.rs"
+
+[dependencies]
+rocky-core = { path = "../rocky-core" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Shell",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Controls",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_Media",
+    "Win32_Media_Audio",
+    # Zero-cost extras so W4 never has to reopen this file:
+    "Win32_System_Console",           # AttachConsole for --selftest / --help output
+    "Win32_System_Com",               # CoTaskMemFree (SHGetKnownFolderPath)
+    "Win32_Graphics_Dwm",             # DWMWA_CLOAKED in the fullscreen probe
+    "Win32_System_Diagnostics_Debug", # OutputDebugStringW
+    "Win32_System_Time",              # GetTimeZoneInformation (the base-6 clock's local time)
+    "Win32_Networking_WinHttp",       # the updater's downloads
+    "Win32_Security_Cryptography",    # BCryptHash (SHA-256 of a download)
+    "Win32_Storage_FileSystem",       # MoveFileExW (replacing the exe in one step)
+] }
+
+[build-dependencies]
+embed-resource = "3"

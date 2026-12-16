@@ -1,0 +1,54 @@
+[
+ {
+  "url": "https://api.github.com/repos/AnujCtrl/rocky-pet/releases/481954691",
+  "assets_url": "https://api.github.com/repos/AnujCtrl/rocky-pet/releases/481954691/assets",
+  "upload_url": "https://uploads.github.com/repos/AnujCtrl/rocky-pet/releases/481954691/assets{?name,label}",
+  "html_url": "https://github.com/AnujCtrl/rocky-pet/releases/tag/v0.1.0-rc.1",
+  "id": 481954691,
+  "node_id": "RE_kwDOSDZJGs4cuguD",
+  "tag_name": "v0.1.0-rc.1",
+  "target_commitish": "master",
+  "name": "Rocky Pet v0.1.0-rc.1 (Native Rust Preview)",
+  "draft": false,
+  "immutable": false,
+  "prerelease": true,
+  "created_at": "2026-12-14T16:31:23Z",
+  "updated_at": "2026-12-14T16:32:10Z",
+  "published_at": "2026-12-14T16:32:10Z",
+  "assets": [
+   {
+    "url": "https://api.github.com/repos/AnujCtrl/rocky-pet/releases/assets/880610770",
+    "id": 880610770,
+    "node_id": "RA_kwDOSDZJGs40fQ3S",
+    "name": "RockyPet.exe",
+    "label": "",
+    "content_type": "application/octet-stream",
+    "state": "uploaded",
+    "size": 1957888,
+    "digest": "sha256:9cc5dad8b9f5f6a3c62bd155a3999417f4b9f835f44693401657c826eb092619",
+    "download_count": 5,
+    "created_at": "2026-12-14T16:32:08Z",
+    "updated_at": "2026-12-14T16:32:10Z",
+    "browser_download_url": "https://github.com/AnujCtrl/rocky-pet/releases/download/v0.1.0-rc.1/RockyPet.exe"
+   },
+   {
+    "url": "https://api.github.com/repos/AnujCtrl/rocky-pet/releases/assets/880610764",
+    "id": 880610764,
+    "node_id": "RA_kwDOSDZJGs40fQ3M",
+    "name": "RockyPet.exe.sha256",
+    "label": "",
+    "content_type": "application/octet-stream",
+    "state": "uploaded",
+    "size": 79,
+    "digest": "sha256:bdce92d984972536f89aab94ae79ee4dd5491e6ff468670f6dcf9f7e1d26e1fc",
+    "download_count": 1,
+    "created_at": "2026-12-14T16:32:08Z",
+    "updated_at": "2026-12-14T16:32:08Z",
+    "browser_download_url": "https://github.com/AnujCtrl/rocky-pet/releases/download/v0.1.0-rc.1/RockyPet.exe.sha256"
+   }
+  ],
+  "tarball_url": "https://api.github.com/repos/AnujCtrl/rocky-pet/tarball/v0.1.0-rc.1",
+  "zipball_url": "https://api.github.com/repos/AnujCtrl/rocky-pet/zipball/v0.1.0-rc.1",
+  "body": "Native Rust Win32 preview build (1.96 MB, zero external DLLs, 550 tests + 29/29 Wine selftest passing). Includes 96px 3D-rigged movie Rocky, movie-style voice synth, gravity + taskbar floor walker, Xenonite ladders/ziplines, hover-petting sparkles, Pomodoro/hydration, friendship bond, and Blip-A ship hub (non-rectangular 3D megastructure hull upgrade in progress)."
+ }
+]

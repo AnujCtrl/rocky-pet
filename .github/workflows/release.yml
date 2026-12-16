@@ -1,0 +1,126 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: >-
+          Existing tag to build and publish, e.g. v0.2.0. Leave empty when
+          running the workflow from a tag.
+        required: false
+        type: string
+
+# Least privilege by default; only the publish job gets contents: write.
+permissions:
+  contents: read
+
+# Never cancel a release half-way; a second run for the same tag waits.
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash # Git Bash on windows-latest; the packaging step opts into pwsh
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  test:
+    name: Test (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      # Inputs reach the script through env, never ${{ }} inside run:, so a
+      # crafted tag cannot inject shell code. The regex also keeps the value
+      # safe to use in refs/tags/<tag> below.
+      - name: Resolve release tag
+        id: tag
+        env:
+          TAG_INPUT: ${{ inputs.tag }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag="${TAG_INPUT:-}"
+          if [[ -z "$tag" ]]; then
+            if [[ "$REF_TYPE" != "tag" ]]; then
+              echo "::error::Nothing to release: push a v* tag, or run this workflow with the 'tag' input set (or from a tag)."
+              exit 1
+            fi
+            tag="$REF_NAME"
+          fi
+          if [[ ! "$tag" =~ ^v[0-9][0-9A-Za-z.+-]*$ ]]; then
+            echo "::error::'$tag' is not a release tag; expected v<version>, e.g. v0.2.0"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Releasing $tag" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check out ${{ steps.tag.outputs.tag }}
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      - name: Install Rust (stable, MSVC)
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc --no-self-update
+          rustup default stable
+          rustc --version --verbose
+
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+  release:
+    name: Build and publish RockyPet
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.test.outputs.tag }}
+    steps:
+      - name: Check out ${{ needs.test.outputs.tag }}
+        uses: actions/checkout@v7
+        with:
+          ref: refs/tags/${{ needs.test.outputs.tag }}
+          persist-credentials: false
+
+      - name: Install Rust (stable, MSVC)
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc --no-self-update
+          rustup default stable
+          rustc --version --verbose
+
+      # Static-CRT release build (fails unless the tag matches the crate version),
+      # RockyPet.exe --selftest, iscc, a silent install / uninstall round trip, then
+      # <file>.sha256 for both binaries and the winget manifest filled for this tag.
+      - name: Build, self-test and package
+        shell: pwsh
+        run: ./installer/build.ps1 -OutDir dist -Tag $env:TAG
+
+      # Third-party action running with contents: write, so it is pinned to the
+      # commit behind the v2 tag; a moved tag cannot change what runs here.
+      # Bump the SHA and comment together, e.g. via Dependabot.
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Rocky Pet ${{ env.TAG }}
+          generate_release_notes: true
+          prerelease: ${{ contains(env.TAG, '-') }}
+          fail_on_unmatched_files: true
+          files: |
+            dist/RockyPet.exe
+            dist/RockyPet.exe.sha256
+            dist/RockyPet-Setup.exe
+            dist/RockyPet-Setup.exe.sha256
+            dist/AnujCtrl.RockyPet.yaml

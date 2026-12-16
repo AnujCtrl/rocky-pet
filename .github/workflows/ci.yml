@@ -1,0 +1,161 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One run per PR (or per branch for pushes). A new commit on a PR cancels the
+# stale run; pushes to master queue so every master commit gets a full result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash # Git Bash on Windows
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  rust-linux:
+    name: Rust (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust (stable, rustfmt, clippy, Windows target)
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy \
+            --target x86_64-pc-windows-msvc --no-self-update
+          rustup default stable
+          rustc --version --verbose
+
+      - name: cargo fmt --check
+        run: cargo fmt --all --check
+
+      - name: cargo clippy (Linux, all targets)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # Type-checks the Win32 shell (crates/rocky-pet/src/win) without a Windows runner.
+      - name: cargo clippy (x86_64-pc-windows-msvc)
+        run: cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+  rust-windows:
+    name: RockyPet.exe + installer (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Rust (stable, MSVC)
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc --no-self-update
+          rustup default stable
+          rustc --version --verbose
+
+      - name: cargo test
+        run: cargo test --workspace --locked
+
+      # Static-CRT release build, RockyPet.exe --selftest, iscc, then a silent
+      # install / uninstall round trip of RockyPet-Setup.exe. See installer/build.ps1.
+      - name: Build, self-test and package
+        shell: pwsh
+        run: ./installer/build.ps1 -OutDir dist
+
+      # Lets a PR or master build be tried on Windows before it is tagged.
+      # archive: false uploads each file as itself (no zip), named after the file.
+      - name: Upload RockyPet.exe
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/RockyPet.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload RockyPet-Setup.exe
+        uses: actions/upload-artifact@v7
+        with:
+          path: dist/RockyPet-Setup.exe
+          archive: false
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload self-test report and install log
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: windows-reports
+          path: |
+            dist/selftest.txt
+            dist/install.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # The Python tools (sprite / audio / content pipelines) and the legacy PySide app,
+  # while they are still in the tree. Linux only: the shipped app is the Rust one.
+  python:
+    name: Python tools (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      QT_QPA_PLATFORM: offscreen
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Is the Python package still here?
+        id: py
+        run: |
+          if [[ -d src/rocky_pet && -f pyproject.toml ]]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No src/rocky_pet: nothing to test." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Set up Python 3.12
+        if: steps.py.outputs.present == 'true'
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install Qt runtime libraries
+        if: steps.py.outputs.present == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libgl1 libegl1 libxkbcommon0 libdbus-1-3 libxcb-cursor0 libfontconfig1
+
+      - name: Install package with dev extras
+        if: steps.py.outputs.present == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: pytest
+        if: steps.py.outputs.present == 'true'
+        run: pytest -q

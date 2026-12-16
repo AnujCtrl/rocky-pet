@@ -1,6 +1,9 @@
 .venv/
+.pytest_cache/
 dist/
 build/
 *.egg-info/
 __pycache__/
 *.pyc
+assets_raw/rocky_3d/
+/target/
